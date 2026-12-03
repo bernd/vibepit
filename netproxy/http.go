@@ -127,17 +127,17 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, port := r.URL.Host, "80"
 	if isConnect {
 		if r.RequestURI != r.Host {
-			p.refuse(w, &block{code: invalidTarget, reason: "CONNECT requires authority form"})
+			p.block(w, &block{code: invalidTarget, reason: "CONNECT requires authority form"})
 			return
 		}
 		host, port = r.Host, "443"
 	} else if r.URL.Scheme != "http" || r.URL.User != nil {
-		p.refuse(w, &block{code: invalidTarget, reason: "expected an absolute http URL or CONNECT"})
+		p.block(w, &block{code: invalidTarget, reason: "expected an absolute http URL or CONNECT"})
 		return
 	}
 	a, err := parseAuthority(host, port)
 	if err != nil {
-		p.refuse(w, &block{code: invalidTarget, reason: "invalid proxy target"})
+		p.block(w, &block{code: invalidTarget, reason: "invalid proxy target"})
 		return
 	}
 	if !isConnect {
@@ -150,7 +150,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case tunneled:
 		p.serveTunnel(w, r, a)
 	default:
-		p.refuse(w, &block{code: d.code, reason: "origin is not allowed", authority: a})
+		p.block(w, &block{code: d.code, reason: "origin is not allowed", authority: a})
 	}
 }
 
@@ -158,22 +158,22 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *proxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) {
 	host, err := parseAuthority(r.Host, "443")
 	if err != nil || host != a || r.URL.User != nil {
-		p.refuse(w, &block{code: hostMismatch, reason: "request authority differs from CONNECT", authority: a})
+		p.block(w, &block{code: hostMismatch, reason: "request authority differs from CONNECT", authority: a})
 		return
 	}
 	if r.URL.IsAbs() {
 		target, err := parseAuthority(r.URL.Host, "443")
 		if err != nil || target != a || r.URL.Scheme != "https" {
-			p.refuse(w, &block{code: hostMismatch, reason: "invalid absolute target inside CONNECT", authority: a})
+			p.block(w, &block{code: hostMismatch, reason: "invalid absolute target inside CONNECT", authority: a})
 			return
 		}
 		// net/http prefers the absolute URL and discards the wire Host.
 		// In origin form the handler can verify the authority unambiguously.
-		p.refuse(w, &block{code: invalidTarget, reason: "use origin form inside CONNECT", authority: a})
+		p.block(w, &block{code: invalidTarget, reason: "use origin form inside CONNECT", authority: a})
 		return
 	}
 	if r.Method == http.MethodConnect || r.URL.Opaque != "" {
-		p.refuse(w, &block{code: invalidTarget, reason: "unsupported request inside CONNECT", authority: a})
+		p.block(w, &block{code: invalidTarget, reason: "unsupported request inside CONNECT", authority: a})
 		return
 	}
 	p.forward(w, r, a, "https")
@@ -190,7 +190,7 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, sch
 		case requestInvalidPath:
 			reason = "request path has a dot segment, an empty segment, or a NUL, which no rule can match"
 		}
-		p.refuse(w, &block{code: d.code, reason: reason, authority: a})
+		p.block(w, &block{code: d.code, reason: reason, authority: a})
 		return
 	}
 	rp := httputil.ReverseProxy{
@@ -233,7 +233,7 @@ func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority)
 	}
 	if blocked := relayChecked(client, up, a.host); blocked != nil {
 		blocked.authority = a
-		p.refuse(nil, blocked)
+		p.block(nil, blocked)
 	}
 }
 
@@ -276,7 +276,7 @@ func (l *singleConnListener) Close() error   { return l.conn.Close() }
 func (p *proxy) acceptConnect(w http.ResponseWriter, r *http.Request, a authority) *bufferedConn {
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		p.refuse(w, &block{code: invalidTarget, reason: "CONNECT requires HTTP/1", authority: a})
+		p.block(w, &block{code: invalidTarget, reason: "CONNECT requires HTTP/1", authority: a})
 		return nil
 	}
 

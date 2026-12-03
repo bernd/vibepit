@@ -45,9 +45,9 @@ func (b *block) status() int {
 	return http.StatusForbidden
 }
 
-// refuse is the one place a block leaves the proxy: it is reported, then
+// block is the one place a block leaves the proxy: it is reported, then
 // answered. w is nil once the client has its 200 and only closing is left.
-func (p *proxy) refuse(w http.ResponseWriter, b *block) {
+func (p *proxy) block(w http.ResponseWriter, b *block) {
 	if p.onBlock != nil {
 		p.onBlock(*b)
 	}
@@ -60,7 +60,7 @@ func (p *proxy) refuse(w http.ResponseWriter, b *block) {
 func (p *proxy) upstreamError(w http.ResponseWriter, _ *http.Request, err error) {
 	var blocked *block
 	if errors.As(err, &blocked) {
-		p.refuse(w, blocked)
+		p.block(w, blocked)
 		return
 	}
 	http.Error(w, "upstream unavailable", http.StatusBadGateway)
