@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/netip"
 	"sync"
 	"time"
 )
@@ -65,18 +64,8 @@ func (p *proxy) checkServable(a authority) error {
 	if conn == inspected && p.ca == nil {
 		return fmt.Errorf("%s requires an inspection CA", a)
 	}
-	hostPort := p.dialer.hostPorts[a]
-	if ip, err := netip.ParseAddr(a.host); err == nil {
-		if !ip.Is4() {
-			return fmt.Errorf("%s requires an IPv4 address", a)
-		}
-	} else if !hostPort && p.dialer.config.resolver == nil && !p.dialer.config.staticHosts[a.host].IsValid() {
-		return fmt.Errorf("missing resolver for %s", a.host)
-	}
-	if hostPort && !p.dialer.config.gateway.IsValid() {
-		return fmt.Errorf("missing gateway for %s", a)
-	}
-	return nil
+	_, err := p.dialer.upstream(a)
+	return err
 }
 
 // Each authority has its own transport, so a deny can drop that host's
@@ -89,9 +78,12 @@ func (p *proxy) transport(a authority) *http.Transport {
 	if tr := p.transports[a]; tr != nil {
 		return tr
 	}
-	hostPort := p.dialer.hostPorts[a]
+	up, err := p.dialer.upstream(a)
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if err != nil {
+				return nil, err
+			}
 			if requestCtx, ok := ctx.Value(requestContextKey{}).(context.Context); ok {
 				if err := requestCtx.Err(); err != nil {
 					return nil, err
@@ -104,7 +96,7 @@ func (p *proxy) transport(a authority) *http.Transport {
 			}
 			// The proxy reads a plain request as it reads an inspected one,
 			// so both pin the authority and dial alike.
-			return p.dialer.dial(ctx, a.host, a.port, hostPort, inspected)
+			return p.dialer.dial(ctx, up, inspected)
 		},
 		TLSClientConfig:     &tls.Config{RootCAs: p.roots},
 		ForceAttemptHTTP2:   true,

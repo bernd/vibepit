@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,8 +20,12 @@ type tunnelBlock struct {
 }
 
 func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
-	hostPort := p.dialer.hostPorts[a]
-	up, err := p.dialer.dial(r.Context(), a.host, a.port, hostPort, tunneled)
+	reach, err := p.dialer.upstream(a)
+	if err != nil {
+		writeUpstreamError(w, r, err)
+		return
+	}
+	up, err := p.dialer.dial(r.Context(), reach, tunneled)
 	if err != nil {
 		writeUpstreamError(w, r, err)
 		return
@@ -34,9 +37,7 @@ func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority)
 	}
 	stop := context.AfterFunc(r.Context(), func() { client.Close(); up.Close() })
 	defer stop()
-	// A literal address has no name to check, and a host port's gateway
-	// does not answer to the name it was reached by.
-	if _, err := netip.ParseAddr(a.host); err == nil || hostPort {
+	if !reach.answersToName() {
 		relayTunnel(client, up, func() error { return relayBytes(up, client) }, func() error { return relayBytes(client, up) })
 		return
 	}

@@ -105,30 +105,67 @@ func writeUpstreamError(w http.ResponseWriter, _ *http.Request, err error) {
 	http.Error(w, "upstream unavailable", http.StatusBadGateway)
 }
 
-func (d *upstreamDialer) resolve(ctx context.Context, host string) (Resolution, error) {
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return Resolution{Addresses: []netip.Addr{ip}}, nil
+type upstreamKind uint8
+
+const (
+	dnsName        upstreamKind = iota // Looked up at every dial.
+	staticName                         // Its address comes from the embedder's table.
+	literalAddress                     // The client named the address itself.
+	hostPort                           // Sent to the gateway in place of the named host.
+)
+
+// An upstream says how an authority is reached. The dialer works it out
+// once per connection, so the dial and the tunnel's server-name check read
+// the same answer.
+type upstream struct {
+	authority authority
+	kind      upstreamKind
+	addr      netip.Addr // Known without a lookup for every kind but dnsName.
+}
+
+// A literal address has no name to check, and the gateway behind a host
+// port does not answer to the name it was reached by.
+func (u upstream) answersToName() bool { return u.kind == dnsName || u.kind == staticName }
+
+// upstream fails when the embedder did not supply what reaching a needs.
+func (d *upstreamDialer) upstream(a authority) (upstream, error) {
+	ip, err := netip.ParseAddr(a.host)
+	literal := err == nil
+	if literal && !ip.Is4() {
+		return upstream{}, fmt.Errorf("%s requires an IPv4 address", a)
 	}
-	if ip, ok := d.config.staticHosts[host]; ok {
-		return Resolution{Addresses: []netip.Addr{ip}}, nil
+	// A host port wins over every other reading of the name. A static or
+	// DNS name with the gateway's address is not one, and gets CIDR checks.
+	if d.hostPorts[a] {
+		if !d.config.gateway.IsValid() {
+			return upstream{}, fmt.Errorf("missing gateway for %s", a)
+		}
+		return upstream{authority: a, kind: hostPort, addr: d.config.gateway}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, resolutionTimeout)
-	defer cancel()
-	answer, err := d.config.resolver.ResolveIPv4(ctx, host)
-	if ctx.Err() != nil {
-		return Resolution{}, ctx.Err()
+	if literal {
+		return upstream{authority: a, kind: literalAddress, addr: ip}, nil
 	}
-	return answer, err
+	if ip, ok := d.config.staticHosts[a.host]; ok {
+		return upstream{authority: a, kind: staticName, addr: ip}, nil
+	}
+	if d.config.resolver == nil {
+		return upstream{}, fmt.Errorf("missing resolver for %s", a.host)
+	}
+	return upstream{authority: a, kind: dnsName}, nil
 }
 
 // conn says whether the dial is for a tunneled or an inspected connection.
-func (d *upstreamDialer) candidates(ctx context.Context, host, port string, hostPort bool, conn outcome) ([]netip.Addr, error) {
-	if hostPort {
-		// Only a host port selects the configured gateway.
-		// A static or DNS name with the same address still gets CIDR checks.
-		return []netip.Addr{d.config.gateway}, nil
+func (d *upstreamDialer) candidates(ctx context.Context, up upstream, conn outcome) ([]netip.Addr, error) {
+	switch up.kind {
+	case hostPort:
+		return []netip.Addr{up.addr}, nil
+	case literalAddress, staticName:
+		return d.checked(up, []netip.Addr{up.addr})
 	}
-	answer, err := d.resolve(ctx, host)
+	host := up.authority.host
+	lookup, cancel := context.WithTimeout(ctx, resolutionTimeout)
+	answer, err := d.config.resolver.ResolveIPv4(lookup, host)
+	cancel()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -140,7 +177,7 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 		if err != nil {
 			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
 		}
-		key, err := parseAuthority(net.JoinHostPort(name, port), "")
+		key, err := parseAuthority(net.JoinHostPort(name, up.authority.port), "")
 		if err != nil {
 			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
 		}
@@ -155,12 +192,16 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 			return nil, &dialBlock{"denied", "alias of denied domain " + name}
 		}
 	}
-	// Keep an owned copy of the values checked, even if a resolver caches its answers.
-	checked := make([]netip.Addr, 0, len(answer.Addresses))
-	for _, address := range answer.Addresses {
+	return d.checked(up, answer.Addresses)
+}
+
+// Keep an owned copy of the values checked, even if a resolver caches its answers.
+func (d *upstreamDialer) checked(up upstream, addresses []netip.Addr) ([]netip.Addr, error) {
+	checked := make([]netip.Addr, 0, len(addresses))
+	for _, address := range addresses {
 		ip := address.Unmap()
 		if !ip.Is4() {
-			return nil, &dialBlock{"resolution_failed", "expected IPv4 address for " + host}
+			return nil, &dialBlock{"resolution_failed", "expected IPv4 address for " + up.authority.host}
 		}
 		contains := func(p netip.Prefix) bool { return p.Contains(ip) }
 		if ip.IsUnspecified() || (!slices.ContainsFunc(d.config.allowCIDRs, contains) && slices.ContainsFunc(d.config.blockCIDRs, contains)) {
@@ -171,15 +212,15 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 	return checked, nil
 }
 
-func (d *upstreamDialer) dial(ctx context.Context, host, port string, hostPort bool, conn outcome) (net.Conn, error) {
+func (d *upstreamDialer) dial(ctx context.Context, up upstream, conn outcome) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	addresses, err := d.candidates(ctx, host, port, hostPort, conn)
+	addresses, err := d.candidates(ctx, up, conn)
 	if err != nil {
 		return nil, err
 	}
 	var dialer net.Dialer
-	return dialAddresses(ctx, addresses, port, dialer.DialContext)
+	return dialAddresses(ctx, addresses, up.authority.port, dialer.DialContext)
 }
 
 // Share the remaining deadline so one stalled address leaves time for the rest.

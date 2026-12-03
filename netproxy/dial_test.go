@@ -209,21 +209,23 @@ func TestDialSourcesAndCIDRs(t *testing.T) {
 		t.Fatal("unexpected DNS lookup")
 		return Resolution{}, nil
 	})
-	cfg := upstreamConfig{resolver: unused, staticHosts: map[string]netip.Addr{"STATIC.test.": loop}, gateway: loop,
+	cfg := upstreamConfig{resolver: unused, staticHosts: map[string]netip.Addr{"STATIC.test.": loop}, gateway: loop, hostPorts: []string{"gateway.test:443"},
 		blockCIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, allowCIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.20/32")}}
 	d, err := newUpstreamDialer(cfg)
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name       string
-		hostPort   bool
+		kind       upstreamKind
 		addr, code string
 	}{
-		{"static.test", false, "", "blocked_cidr"}, {"127.0.0.1", false, "", "blocked_cidr"},
-		{"192.0.2.22", false, "", "blocked_cidr"}, {"192.0.2.20", false, "192.0.2.20", ""},
-		{"gateway.test", true, loop.String(), ""}, {"203.0.113.1", false, "203.0.113.1", ""},
+		{"static.test", staticName, "", "blocked_cidr"}, {"127.0.0.1", literalAddress, "", "blocked_cidr"},
+		{"192.0.2.22", literalAddress, "", "blocked_cidr"}, {"192.0.2.20", literalAddress, "192.0.2.20", ""},
+		{"gateway.test", hostPort, loop.String(), ""}, {"203.0.113.1", literalAddress, "203.0.113.1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := d.candidates(t.Context(), tc.name, "443", tc.hostPort, inspected)
+			up := testUpstream(t, d, tc.name+":443")
+			require.Equal(t, tc.kind, up.kind)
+			got, err := d.candidates(t.Context(), up, inspected)
 			if tc.code != "" {
 				var block *dialBlock
 				require.ErrorAs(t, err, &block)
@@ -233,6 +235,56 @@ func TestDialSourcesAndCIDRs(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, []netip.Addr{netip.MustParseAddr(tc.addr)}, got)
+		})
+	}
+}
+
+func testUpstream(t *testing.T, d *upstreamDialer, target string) upstream {
+	t.Helper()
+	a, err := parseAuthority(target, "")
+	require.NoError(t, err)
+	up, err := d.upstream(a)
+	require.NoError(t, err)
+	return up
+}
+
+// The dialer says at construction what it cannot reach, and tells apart the
+// kinds that skip the tunnel's server-name check.
+func TestUpstreamOfAnAuthority(t *testing.T) {
+	loop := netip.MustParseAddr("127.0.0.1")
+	resolver := resolveFunc(func(context.Context, string) (Resolution, error) { return Resolution{}, nil })
+	hostPorts := []string{"host.test:3000", "192.0.2.9:3000"}
+	for _, tc := range []struct {
+		name, target string
+		cfg          upstreamConfig
+		kind         upstreamKind
+		named        bool
+		err          string
+	}{
+		{"DNS name", "origin.test:443", upstreamConfig{resolver: resolver}, dnsName, true, ""},
+		{"DNS name without a resolver", "origin.test:443", upstreamConfig{}, 0, false, "missing resolver for origin.test"},
+		{"static name needs no resolver", "static.test:443", upstreamConfig{staticHosts: map[string]netip.Addr{"static.test": loop}}, staticName, true, ""},
+		{"literal address", "192.0.2.1:443", upstreamConfig{}, literalAddress, false, ""},
+		{"IPv6 literal", "[2001:db8::1]:443", upstreamConfig{resolver: resolver}, 0, false, "requires an IPv4 address"},
+		{"host port", "host.test:3000", upstreamConfig{gateway: loop, hostPorts: hostPorts}, hostPort, false, ""},
+		{"host port on a literal", "192.0.2.9:3000", upstreamConfig{gateway: loop, hostPorts: hostPorts}, hostPort, false, ""},
+		{"host port without a gateway", "host.test:3000", upstreamConfig{hostPorts: hostPorts}, 0, false, "missing gateway for host.test:3000"},
+		{"another port of a host port's name", "host.test:3001", upstreamConfig{gateway: loop, hostPorts: hostPorts, resolver: resolver}, dnsName, true, ""},
+		{"host port wins over a static name", "host.test:3000", upstreamConfig{gateway: loop, hostPorts: hostPorts, staticHosts: map[string]netip.Addr{"host.test": netip.MustParseAddr("192.0.2.5")}}, hostPort, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := newUpstreamDialer(tc.cfg)
+			require.NoError(t, err)
+			a, err := parseAuthority(tc.target, "")
+			require.NoError(t, err)
+			up, err := d.upstream(a)
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.kind, up.kind)
+			require.Equal(t, tc.named, up.answersToName())
 		})
 	}
 }
@@ -255,7 +307,7 @@ func TestCheckedAddressesRemainPinned(t *testing.T) {
 		return Resolution{Addresses: answer}, nil
 	})})
 	require.NoError(t, err)
-	got, err := d.candidates(t.Context(), "origin.test", "443", false, inspected)
+	got, err := d.candidates(t.Context(), testUpstream(t, d, "origin.test:443"), inspected)
 	require.NoError(t, err)
 	answer[0] = netip.MustParseAddr("10.0.0.1")
 	require.Equal(t, netip.MustParseAddr("192.0.2.10"), got[0])
@@ -323,7 +375,7 @@ func TestLookupTimeoutIsABlock(t *testing.T) {
 			return Resolution{}, ctx.Err()
 		})})
 		require.NoError(t, err)
-		_, err = d.dial(t.Context(), "origin.test", "443", false, inspected)
+		_, err = d.dial(t.Context(), testUpstream(t, d, "origin.test:443"), inspected)
 		var blocked *dialBlock
 		require.ErrorAs(t, err, &blocked)
 		require.Equal(t, "resolution_failed", blocked.code)
