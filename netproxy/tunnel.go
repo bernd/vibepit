@@ -20,7 +20,7 @@ type tunnelBlock struct {
 	Code       string
 }
 
-func (p *inspectionProxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
+func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
 	hostPort := p.dialer.hostPorts[a]
 	up, err := p.dialer.dial(r.Context(), a.host, a.port, hostPort, tunneled)
 	if err != nil {

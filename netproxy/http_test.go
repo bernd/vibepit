@@ -296,7 +296,7 @@ type testOrigin struct {
 	hostPort  bool
 }
 
-func newTestProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPool, cfg upstreamConfig) (*inspectionProxy, error) {
+func newTestProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPool, cfg upstreamConfig) (*proxy, error) {
 	var rules []rule
 	for _, o := range origins {
 		for _, r := range o.rules {
@@ -307,12 +307,12 @@ func newTestProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPool, 
 			cfg.hostPorts = append(cfg.hostPorts, o.authority)
 		}
 	}
-	return newInspectionProxy(rules, ca, roots, cfg)
+	return newProxy(rules, ca, roots, cfg)
 }
 
 // Most wire tests use local upstreams. Opt into loopback explicitly, as an
 // embedder must do for ordinary names and literals.
-func newLoopbackProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPool) (*inspectionProxy, error) {
+func newLoopbackProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPool) (*proxy, error) {
 	return newTestProxy(origins, ca, roots, upstreamConfig{
 		staticHosts: map[string]netip.Addr{"origin.test": netip.MustParseAddr("127.0.0.1")},
 		gateway:     netip.MustParseAddr("127.0.0.1"),

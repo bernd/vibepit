@@ -19,7 +19,7 @@ import (
 // connections. Keep request cancellation available during egress checks.
 type requestContextKey struct{}
 
-type inspectionProxy struct {
+type proxy struct {
 	ca            *inspectionCA
 	policy        *policy
 	dialer        *upstreamDialer
@@ -30,7 +30,7 @@ type inspectionProxy struct {
 	transports map[authority]*http.Transport
 }
 
-func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cfg upstreamConfig) (*inspectionProxy, error) {
+func newProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cfg upstreamConfig) (*proxy, error) {
 	dialer, err := newUpstreamDialer(cfg)
 	if err != nil {
 		return nil, err
@@ -40,7 +40,7 @@ func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cf
 		return nil, err
 	}
 	dialer.alias = pol.alias
-	p := &inspectionProxy{ca: ca, policy: pol, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
+	p := &proxy{ca: ca, policy: pol, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
 	checked := make(map[authority]bool)
 	for _, listed := range pol.rules() {
 		a := listed.authority
@@ -57,7 +57,7 @@ func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cf
 
 // A proxy that lacks what a host in its rules needs from the embedder must
 // not start. The first connection would be too late to say so.
-func (p *inspectionProxy) checkServable(a authority) error {
+func (p *proxy) checkServable(a authority) error {
 	conn := p.policy.connection(a).outcome
 	if conn == blocked {
 		return nil
@@ -83,7 +83,7 @@ func (p *inspectionProxy) checkServable(a authority) error {
 // pooled connections and no others. The rules name every host today, which
 // bounds the map; once a rule can match hosts the client names, this needs
 // the bound the leaf cache has.
-func (p *inspectionProxy) transport(a authority) *http.Transport {
+func (p *proxy) transport(a authority) *http.Transport {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if tr := p.transports[a]; tr != nil {
@@ -115,7 +115,7 @@ func (p *inspectionProxy) transport(a authority) *http.Transport {
 	return tr
 }
 
-func (p *inspectionProxy) closeIdleConnections() {
+func (p *proxy) closeIdleConnections() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, tr := range p.transports {
@@ -123,7 +123,7 @@ func (p *inspectionProxy) closeIdleConnections() {
 	}
 }
 
-func (p *inspectionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isConnect := r.Method == http.MethodConnect
 	host, port := r.URL.Host, "80"
 	if isConnect {
@@ -156,7 +156,7 @@ func (p *inspectionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveInner serves one request inside the inspected connection to a.
-func (p *inspectionProxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) {
+func (p *proxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) {
 	host, err := parseAuthority(r.Host, "443")
 	if err != nil || host != a || r.URL.User != nil {
 		http.Error(w, "request authority differs from CONNECT", http.StatusMisdirectedRequest)
@@ -182,7 +182,7 @@ func (p *inspectionProxy) serveInner(w http.ResponseWriter, r *http.Request, a a
 
 // forward asks policy at every request, so a request on a connection that
 // is already open is decided by the rules in force when it arrives.
-func (p *inspectionProxy) forward(w http.ResponseWriter, r *http.Request, a authority, scheme string) {
+func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, scheme string) {
 	if d := p.policy.request(a, r.URL); d.outcome == blocked {
 		reason := "request blocked by policy"
 		if d.code == hostNotAllowed || d.code == hostDenied {
@@ -191,7 +191,7 @@ func (p *inspectionProxy) forward(w http.ResponseWriter, r *http.Request, a auth
 		http.Error(w, reason, http.StatusForbidden)
 		return
 	}
-	proxy := httputil.ReverseProxy{
+	rp := httputil.ReverseProxy{
 		Transport:    p.transport(a),
 		ErrorHandler: writeUpstreamError,
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -204,7 +204,7 @@ func (p *inspectionProxy) forward(w http.ResponseWriter, r *http.Request, a auth
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 		},
 	}
-	proxy.ServeHTTP(w, r)
+	rp.ServeHTTP(w, r)
 }
 
 // Hijack leaves early client bytes in the HTTP server's reader. The TLS
@@ -270,7 +270,7 @@ func (c *bufferedConn) CloseWrite() error {
 	return net.ErrClosed
 }
 
-func (p *inspectionProxy) serveTLS(w http.ResponseWriter, r *http.Request, a authority) {
+func (p *proxy) serveTLS(w http.ResponseWriter, r *http.Request, a authority) {
 	buffered := acceptConnect(w, r)
 	if buffered == nil {
 		return

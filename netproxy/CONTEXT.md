@@ -20,6 +20,10 @@ _Avoid_: MITM CA, session CA, proxy CA
 
 ### Decisions
 
+**Policy**:
+The rule set that decides whether a connection is blocked, tunneled, or inspected, whether a request may go, and whether a DNS alias is denied.
+_Avoid_: Allowlist, filter
+
 **Deny**:
 A rule that blocks what it matches and wins over every allow.
 _Avoid_: Blocklist entry
@@ -47,6 +51,10 @@ An allow rule that names a secret, letting matching requests carry its credentia
 _Avoid_: Credential grant, secret rule
 
 ### Requests
+
+**Request rule**:
+A rule that constrains the requests sent to a host, which makes connections to that host inspected.
+_Avoid_: Path rule, inspection rule
 
 **Request scanner**:
 A check that looks at a request for signs of data leaving and can only alert or block, never allow.

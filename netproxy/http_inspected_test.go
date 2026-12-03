@@ -99,7 +99,7 @@ func TestInspectedConnectionServesOnlyItsAuthority(t *testing.T) {
 func TestInnerAbsoluteFormTargets(t *testing.T) {
 	origin, err := parseAuthority("origin.test:443", "")
 	require.NoError(t, err)
-	p := &inspectionProxy{}
+	p := &proxy{}
 	for _, tc := range []struct {
 		target string
 		status int
