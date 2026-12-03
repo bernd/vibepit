@@ -29,8 +29,8 @@ func TestStaticAddressSubjectToDefaultCIDRs(t *testing.T) {
 	_, port, err := net.SplitHostPort(up.Listener.Addr().String())
 	require.NoError(t, err)
 	authority := net.JoinHostPort("service.test", port)
-	p, err := newInspectionProxy([]inspectionOrigin{{
-		authority: authority, rules: []requestRule{{}},
+	p, err := newTestProxy([]testOrigin{{
+		authority: authority, rules: []rule{{}},
 	}}, nil, nil, upstreamConfig{staticHosts: map[string]netip.Addr{"service.test": netip.MustParseAddr("127.0.0.1")}})
 	require.NoError(t, err)
 	defer p.closeIdleConnections()
@@ -80,7 +80,7 @@ func TestReconnectRechecksTheWholeAnswer(t *testing.T) {
 				}),
 				allowCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 			}
-			p, err := newInspectionProxy([]inspectionOrigin{{authority: authority, rules: []requestRule{{paths: []string{"/**"}}}}}, ca, upRoots, cfg)
+			p, err := newTestProxy([]testOrigin{{authority: authority, rules: []rule{{paths: []string{"/**"}}}}}, ca, upRoots, cfg)
 			require.NoError(t, err)
 			defer p.closeIdleConnections()
 			server := httptest.NewServer(p)
@@ -117,14 +117,14 @@ func TestReconnectRechecksTheWholeAnswer(t *testing.T) {
 func TestAliasRulesAtEachEntryPoint(t *testing.T) {
 	for _, tc := range []struct {
 		name                           string
-		rule                           requestRule
+		rule                           rule
 		port                           string
 		wantPlain, wantTLS, wantTunnel int
 	}{
-		{"host deny", requestRule{deny: true}, "same", 403, 403, 403},
-		{"path deny", requestRule{deny: true, paths: []string{"/private"}}, "same", 204, 204, 403},
-		{"other port", requestRule{deny: true}, "other", 204, 204, 200},
-		{"unused alias", requestRule{}, "same", 204, 204, 200},
+		{"host deny", rule{deny: true}, "same", 403, 403, 403},
+		{"path deny", rule{deny: true, paths: []string{"/private"}}, "same", 204, 204, 403},
+		{"other port", rule{deny: true}, "other", 204, 204, 200},
+		{"unused alias", rule{}, "same", 204, 204, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, form := range []string{"plain", "inspected", "tunnel"} {
@@ -149,14 +149,14 @@ func TestAliasRulesAtEachEntryPoint(t *testing.T) {
 						aliasPort = 1
 					}
 					ca, roots := testInspectionCA(t)
-					origin := inspectionOrigin{authority: target, rules: []requestRule{{}}}
+					origin := testOrigin{authority: target, rules: []rule{{}}}
 					if form == "inspected" {
-						origin.rules = []requestRule{{paths: []string{"/**"}}}
+						origin.rules = []rule{{paths: []string{"/**"}}}
 					}
 					cfg := upstreamConfig{resolver: resolveFunc(func(context.Context, string) (Resolution, error) {
 						return Resolution{Aliases: []string{"middle.test", "Alias.TEST."}, Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
 					}), allowCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}
-					p, err := newInspectionProxy([]inspectionOrigin{origin, {authority: net.JoinHostPort("alias.test", strconv.Itoa(int(aliasPort))), rules: []requestRule{tc.rule}}}, ca, upRoots, cfg)
+					p, err := newTestProxy([]testOrigin{origin, {authority: net.JoinHostPort("alias.test", strconv.Itoa(int(aliasPort))), rules: []rule{tc.rule}}}, ca, upRoots, cfg)
 					require.NoError(t, err)
 					defer p.closeIdleConnections()
 					s := httptest.NewServer(p)
@@ -274,7 +274,7 @@ func TestLookupFailureBlocksConnect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := upstreamConfig{resolver: resolveFunc(func(context.Context, string) (Resolution, error) { return tc.answer, tc.err })}
-			p, err := newInspectionProxy([]inspectionOrigin{{authority: "origin.test:443", rules: []requestRule{{}}}}, nil, nil, cfg)
+			p, err := newTestProxy([]testOrigin{{authority: "origin.test:443", rules: []rule{{}}}}, nil, nil, cfg)
 			require.NoError(t, err)
 			w := httptest.NewRecorder()
 			p.ServeHTTP(w, httptest.NewRequest(http.MethodConnect, "origin.test:443", nil))
@@ -291,7 +291,7 @@ func TestAbandonedRequestStopsResolution(t *testing.T) {
 		close(stopped)
 		return Resolution{}, ctx.Err()
 	})
-	p, err := newInspectionProxy([]inspectionOrigin{{authority: "origin.test:80", rules: []requestRule{{}}}}, nil, nil, upstreamConfig{resolver: resolver})
+	p, err := newTestProxy([]testOrigin{{authority: "origin.test:80", rules: []rule{{}}}}, nil, nil, upstreamConfig{resolver: resolver})
 	require.NoError(t, err)
 	defer p.closeIdleConnections()
 	ctx, cancel := context.WithCancel(t.Context())

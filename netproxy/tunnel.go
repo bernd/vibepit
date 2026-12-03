@@ -39,7 +39,7 @@ func (route *inspectedRoute) serveTunnel(w http.ResponseWriter, r *http.Request,
 	h := tunnelHandshake{client: client, up: up, host: route.tunnelName, replies: make(chan helloReply, 2)}
 	relayTunnel(client, up, h.fromClient, h.fromServer)
 	if h.blocked.Code != "" && report != nil {
-		h.blocked.Authority = route.authority
+		h.blocked.Authority = route.authority.String()
 		report(h.blocked)
 	}
 }

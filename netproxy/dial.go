@@ -15,6 +15,7 @@ type upstreamConfig struct {
 	resolver               Resolver
 	staticHosts            map[string]netip.Addr
 	gateway                netip.Addr
+	hostPorts              []string // Authorities the embedder sends to the gateway.
 	blockCIDRs, allowCIDRs []netip.Prefix
 }
 
@@ -22,7 +23,8 @@ type upstreamConfig struct {
 // tunnels. Its policy and static host table are immutable after construction.
 type upstreamDialer struct {
 	config     upstreamConfig
-	aliasRules map[string]aliasDeny
+	hostPorts  map[authority]bool
+	aliasRules map[authority]aliasDeny
 }
 
 type aliasDeny uint8
@@ -73,7 +75,15 @@ func newUpstreamDialer(cfg upstreamConfig) (*upstreamDialer, error) {
 		return nil, err
 	}
 	cfg.blockCIDRs = append(cfg.blockCIDRs, defaultBlocked...)
-	return &upstreamDialer{config: cfg, aliasRules: make(map[string]aliasDeny)}, nil
+	hostPorts := make(map[authority]bool, len(cfg.hostPorts))
+	for _, s := range cfg.hostPorts {
+		a, err := parseAuthority(s, "")
+		if err != nil {
+			return nil, err
+		}
+		hostPorts[a] = true
+	}
+	return &upstreamDialer{config: cfg, hostPorts: hostPorts, aliasRules: make(map[authority]aliasDeny)}, nil
 }
 
 func checkedPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, error) {
@@ -136,7 +146,11 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 		if err != nil {
 			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
 		}
-		deny := d.aliasRules[net.JoinHostPort(name, port)]
+		key, err := parseAuthority(net.JoinHostPort(name, port), "")
+		if err != nil {
+			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
+		}
+		deny := d.aliasRules[key]
 		if deny == denyHostAlias {
 			return nil, &dialBlock{"denied", "alias of denied domain " + name}
 		}

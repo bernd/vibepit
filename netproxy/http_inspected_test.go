@@ -24,7 +24,7 @@ import (
 
 // inspectedFixture serves one inspected origin, origin.test, from a local
 // HTTPS upstream.
-func inspectedFixture(t *testing.T, rules []requestRule, upstream http.Handler) (proxy *httptest.Server, authority string, roots *x509.CertPool) {
+func inspectedFixture(t *testing.T, rules []rule, upstream http.Handler) (proxy *httptest.Server, authority string, roots *x509.CertPool) {
 	t.Helper()
 	up := httptest.NewUnstartedServer(upstream)
 	cert, upstreamRoots := testCertificate(t)
@@ -35,7 +35,7 @@ func inspectedFixture(t *testing.T, rules []requestRule, upstream http.Handler) 
 	require.NoError(t, err)
 	authority = net.JoinHostPort("origin.test", port)
 	ca, roots := testInspectionCA(t)
-	p, err := newLoopbackProxy([]inspectionOrigin{{authority: authority, rules: rules}}, ca, upstreamRoots)
+	p, err := newLoopbackProxy([]testOrigin{{authority: authority, rules: rules}}, ca, upstreamRoots)
 	require.NoError(t, err)
 	t.Cleanup(p.closeIdleConnections)
 	proxy = httptest.NewServer(p)
@@ -65,7 +65,7 @@ func TestInspectedConnectionServesOnlyItsAuthority(t *testing.T) {
 	for _, proto := range []int{1, 2} {
 		t.Run(fmt.Sprintf("HTTP%d", proto), func(t *testing.T) {
 			var calls atomic.Int32
-			proxy, authority, roots := inspectedFixture(t, []requestRule{{paths: []string{"/**"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxy, authority, roots := inspectedFixture(t, []rule{{paths: []string{"/**"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				w.WriteHeader(http.StatusNoContent)
 			}))
@@ -97,7 +97,9 @@ func TestInspectedConnectionServesOnlyItsAuthority(t *testing.T) {
 }
 
 func TestInnerAbsoluteFormTargets(t *testing.T) {
-	route := inspectedRoute{authority: "origin.test:443"}
+	origin, err := parseAuthority("origin.test:443", "")
+	require.NoError(t, err)
+	route := inspectedRoute{authority: origin}
 	for _, tc := range []struct {
 		target string
 		status int
@@ -130,7 +132,7 @@ func TestPlainRequestGoesUpstreamUnderItsURLHost(t *testing.T) {
 	_, port, err := net.SplitHostPort(up.Listener.Addr().String())
 	require.NoError(t, err)
 	authority := net.JoinHostPort("origin.test", port)
-	p, err := newLoopbackProxy([]inspectionOrigin{{authority: authority, rules: []requestRule{{}}}}, nil, nil)
+	p, err := newLoopbackProxy([]testOrigin{{authority: authority, rules: []rule{{}}}}, nil, nil)
 	require.NoError(t, err)
 	defer p.closeIdleConnections()
 	proxy := httptest.NewServer(p)
@@ -152,7 +154,7 @@ func TestPlainRequestGoesUpstreamUnderItsURLHost(t *testing.T) {
 // The hello bytes net/http read along with the CONNECT line must reach the
 // proxy's own TLS handshake.
 func TestPrefetchedInspectedHello(t *testing.T) {
-	proxy, authority, roots := inspectedFixture(t, []requestRule{{paths: []string{"/public"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxy, authority, roots := inspectedFixture(t, []rule{{paths: []string{"/public"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	raw, err := net.DialTimeout("tcp", proxy.Listener.Addr().String(), time.Second)
@@ -172,7 +174,7 @@ func TestPrefetchedInspectedHello(t *testing.T) {
 
 func TestProxyDoesNotFollowRedirects(t *testing.T) {
 	var calls atomic.Int32
-	proxy, authority, roots := inspectedFixture(t, []requestRule{{paths: []string{"/**"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxy, authority, roots := inspectedFixture(t, []rule{{paths: []string{"/**"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		http.Redirect(w, r, "/elsewhere", http.StatusFound)
 	}))
@@ -188,7 +190,7 @@ func TestClientDisconnectEndsUpstreamRequest(t *testing.T) {
 	for _, proto := range []int{1, 2} {
 		t.Run(fmt.Sprintf("HTTP%d", proto), func(t *testing.T) {
 			started, ended := make(chan struct{}), make(chan struct{})
-			proxy, authority, roots := inspectedFixture(t, []requestRule{{paths: []string{"/**"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxy, authority, roots := inspectedFixture(t, []rule{{paths: []string{"/**"}}}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				close(started)
 				<-r.Context().Done()
 				close(ended)
@@ -222,7 +224,7 @@ func TestConnectToBlockedAddressIsBlocked(t *testing.T) {
 	cfg := upstreamConfig{resolver: resolveFunc(func(context.Context, string) (Resolution, error) {
 		return Resolution{Addresses: []netip.Addr{netip.MustParseAddr("10.0.0.8")}}, nil
 	})}
-	p, err := newInspectionProxy([]inspectionOrigin{{authority: "origin.test:443", rules: []requestRule{{}}}}, nil, nil, cfg)
+	p, err := newTestProxy([]testOrigin{{authority: "origin.test:443", rules: []rule{{}}}}, nil, nil, cfg)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	p.ServeHTTP(w, httptest.NewRequest(http.MethodConnect, "origin.test:443", nil))
@@ -261,7 +263,7 @@ func TestInspectedConnectionTimeouts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ca, roots := testInspectionCA(t)
-				p, err := newLoopbackProxy([]inspectionOrigin{{authority: "origin.test:443", rules: []requestRule{{paths: []string{"/public"}}}}}, ca, nil)
+				p, err := newLoopbackProxy([]testOrigin{{authority: "origin.test:443", rules: []rule{{paths: []string{"/public"}}}}}, ca, nil)
 				require.NoError(t, err)
 				ln := &pipeListener{conns: make(chan net.Conn, 1), done: make(chan struct{})}
 				outer := &http.Server{Handler: p}

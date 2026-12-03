@@ -36,13 +36,13 @@ func TestInspectedOriginsPresentSingleHostCertificates(t *testing.T) {
 	_, port, err := net.SplitHostPort(upstream.Listener.Addr().String())
 	require.NoError(t, err)
 	cfg := upstreamConfig{staticHosts: make(map[string]netip.Addr), allowCIDRs: []netip.Prefix{netip.PrefixFrom(addr, 32)}}
-	var origins []inspectionOrigin
+	var origins []testOrigin
 	for _, name := range names {
 		cfg.staticHosts[name] = addr
-		origins = append(origins, inspectionOrigin{authority: net.JoinHostPort(name, port), rules: []requestRule{{paths: []string{"/public"}}}})
+		origins = append(origins, testOrigin{authority: net.JoinHostPort(name, port), rules: []rule{{paths: []string{"/public"}}}})
 	}
 	ca, roots := testInspectionCA(t)
-	p, err := newInspectionProxy(origins, ca, upstreamRoots, cfg)
+	p, err := newTestProxy(origins, ca, upstreamRoots, cfg)
 	require.NoError(t, err)
 	t.Cleanup(p.closeIdleConnections)
 	server := httptest.NewServer(p)

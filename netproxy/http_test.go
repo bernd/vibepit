@@ -71,15 +71,15 @@ func TestRequestAuthorization(t *testing.T) {
 			ca, roots := testInspectionCA(t)
 			for _, policy := range []struct {
 				name  string
-				rules []requestRule
+				rules []rule
 			}{
-				{"explicit deny", []requestRule{{}, {deny: true, paths: []string{"/private"}}}},
-				{"path allow", []requestRule{{paths: []string{"/public"}}}},
-				{"condition allow", []requestRule{{when: `request.path == "/public"`}}},
-				{"condition deny", []requestRule{{}, {deny: true, when: `request.path == "/private"`}}},
+				{"explicit deny", []rule{{}, {deny: true, paths: []string{"/private"}}}},
+				{"path allow", []rule{{paths: []string{"/public"}}}},
+				{"condition allow", []rule{{when: `request.path == "/public"`}}},
+				{"condition deny", []rule{{}, {deny: true, when: `request.path == "/private"`}}},
 			} {
 				t.Run(policy.name, func(t *testing.T) {
-					proxy, err := newLoopbackProxy([]inspectionOrigin{{
+					proxy, err := newLoopbackProxy([]testOrigin{{
 						authority: authority,
 						rules:     policy.rules,
 					}}, ca, upstreamRoots)
@@ -138,9 +138,9 @@ func TestInspectionBoundaries(t *testing.T) {
 	_, port, err := net.SplitHostPort(upstream.Listener.Addr().String())
 	require.NoError(t, err)
 	authority := net.JoinHostPort("origin.test", port)
-	proxy, err := newLoopbackProxy([]inspectionOrigin{{
+	proxy, err := newLoopbackProxy([]testOrigin{{
 		authority: authority,
-		rules:     []requestRule{{paths: []string{"/**"}}},
+		rules:     []rule{{paths: []string{"/**"}}},
 	}}, ca, x509.NewCertPool())
 	require.NoError(t, err)
 	server := httptest.NewServer(proxy)
@@ -188,13 +188,13 @@ func TestConnectAdmission(t *testing.T) {
 	ca, _ := testInspectionCA(t)
 	for _, tc := range []struct {
 		name  string
-		rules []requestRule
+		rules []rule
 	}{
-		{"whole host deny wins", []requestRule{{paths: []string{"/public"}}, {deny: true}}},
-		{"deny alone does not admit", []requestRule{{deny: true, paths: []string{"/private"}}}},
+		{"whole host deny wins", []rule{{paths: []string{"/public"}}, {deny: true}}},
+		{"deny alone does not admit", []rule{{deny: true, paths: []string{"/private"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			proxy, err := newLoopbackProxy([]inspectionOrigin{{
+			proxy, err := newLoopbackProxy([]testOrigin{{
 				authority: "origin.test:443",
 				rules:     tc.rules,
 			}}, ca, nil)
@@ -208,9 +208,9 @@ func TestConnectAdmission(t *testing.T) {
 
 func TestInspectedConnectionRequiresTLS(t *testing.T) {
 	ca, _ := testInspectionCA(t)
-	proxy, err := newLoopbackProxy([]inspectionOrigin{{
+	proxy, err := newLoopbackProxy([]testOrigin{{
 		authority: "origin.test:443",
-		rules:     []requestRule{{paths: []string{"/public"}}},
+		rules:     []rule{{paths: []string{"/public"}}},
 	}}, ca, nil)
 	require.NoError(t, err)
 	server := httptest.NewServer(proxy)
@@ -246,9 +246,9 @@ func TestCancelServingContextEndsInspectedRequest(t *testing.T) {
 	require.NoError(t, err)
 	authority := net.JoinHostPort("origin.test", port)
 	ca, roots := testInspectionCA(t)
-	proxy, err := newLoopbackProxy([]inspectionOrigin{{
+	proxy, err := newLoopbackProxy([]testOrigin{{
 		authority: authority,
-		rules:     []requestRule{{paths: []string{"/**"}}},
+		rules:     []rule{{paths: []string{"/**"}}},
 	}}, ca, upstreamRoots)
 	require.NoError(t, err)
 	server := httptest.NewUnstartedServer(proxy)
@@ -288,10 +288,32 @@ func TestCancelServingContextEndsInspectedRequest(t *testing.T) {
 	}
 }
 
+// The wire tests state rules per origin. Flatten them the way an embedder
+// hands them over, with host ports listed in the upstream configuration.
+type testOrigin struct {
+	authority string
+	rules     []rule
+	hostPort  bool
+}
+
+func newTestProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPool, cfg upstreamConfig) (*inspectionProxy, error) {
+	var rules []rule
+	for _, o := range origins {
+		for _, r := range o.rules {
+			r.host = o.authority
+			rules = append(rules, r)
+		}
+		if o.hostPort {
+			cfg.hostPorts = append(cfg.hostPorts, o.authority)
+		}
+	}
+	return newInspectionProxy(rules, ca, roots, cfg)
+}
+
 // Most wire tests use local upstreams. Opt into loopback explicitly, as an
 // embedder must do for ordinary names and literals.
-func newLoopbackProxy(origins []inspectionOrigin, ca *inspectionCA, roots *x509.CertPool) (*inspectionProxy, error) {
-	return newInspectionProxy(origins, ca, roots, upstreamConfig{
+func newLoopbackProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPool) (*inspectionProxy, error) {
+	return newTestProxy(origins, ca, roots, upstreamConfig{
 		staticHosts: map[string]netip.Addr{"origin.test": netip.MustParseAddr("127.0.0.1")},
 		gateway:     netip.MustParseAddr("127.0.0.1"),
 		allowCIDRs:  []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},

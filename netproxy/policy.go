@@ -10,7 +10,10 @@ import (
 	"github.com/expr-lang/expr/vm"
 )
 
-type requestRule struct {
+// A rule allows or denies a host. One with paths or a condition is a request
+// rule and constrains the requests sent there.
+type rule struct {
+	host  string // host:port
 	deny  bool
 	paths []string // nil omits the constraint. An empty expansion matches nothing.
 	when  string
@@ -72,7 +75,7 @@ func (p requestPolicy) requiresInspection() bool {
 	return false
 }
 
-func compileRules(rules []requestRule) (requestPolicy, error) {
+func compileRules(rules []rule) (requestPolicy, error) {
 	var policy requestPolicy
 	for _, rule := range rules {
 		cr := compiledRule{deny: rule.deny}

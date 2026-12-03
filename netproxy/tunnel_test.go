@@ -20,8 +20,8 @@ func wholeHostProxy(t *testing.T, host, addr string, report func(tunnelBlock)) (
 	t.Helper()
 	pinned := netip.MustParseAddrPort(addr)
 	authority := net.JoinHostPort(host, fmt.Sprint(pinned.Port()))
-	proxy, err := newLoopbackProxy([]inspectionOrigin{{
-		authority: authority, rules: []requestRule{{}},
+	proxy, err := newLoopbackProxy([]testOrigin{{
+		authority: authority, rules: []rule{{}},
 	}}, nil, nil)
 	require.NoError(t, err)
 	proxy.onTunnelBlock = report
@@ -187,7 +187,7 @@ func TestAddressAndHostPortTunnels(t *testing.T) {
 	} {
 		t.Run(tc.host, func(t *testing.T) {
 			authority := net.JoinHostPort(tc.host, fmt.Sprint(endpoint.Port()))
-			p, err := newLoopbackProxy([]inspectionOrigin{{authority: authority, rules: []requestRule{{}}, hostPort: tc.hostPort}}, nil, nil)
+			p, err := newLoopbackProxy([]testOrigin{{authority: authority, rules: []rule{{}}, hostPort: tc.hostPort}}, nil, nil)
 			require.NoError(t, err)
 			server := httptest.NewServer(p)
 			defer server.Close()
