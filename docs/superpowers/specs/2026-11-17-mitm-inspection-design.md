@@ -137,6 +137,26 @@ owns; see [`netproxy/docs/acceptance.md`](../../../netproxy/docs/acceptance.md#e
 
 ### 1. TLS termination
 
+**Already built.** These parts are built in `netproxy` and are no longer
+described here. Tests pin their behaviour
+([checklist](../../../netproxy/docs/acceptance.md)) and the ADRs hold the
+reasoning:
+
+- the two request forms, with an `https://` proxy request blocked by a 400,
+  and the structure of the data path
+  ([ADR 0001](../../../netproxy/docs/adr/0001-standard-library-not-goproxy.md),
+  [ADR 0009](../../../netproxy/docs/adr/0009-credential-injection-boundaries.md));
+- the server-name check on tunneled connections
+  ([ADR 0003](../../../netproxy/docs/adr/0003-name-checked-tunnels.md));
+- the authority check inside an inspected connection, with its 421, and
+  serving nothing but TLS there
+  ([ADR 0001](../../../netproxy/docs/adr/0001-standard-library-not-goproxy.md));
+- resolving once per dial and checking aliases and CIDRs on every dial, the
+  static name table, and the gateway exception
+  ([ADR 0007](../../../netproxy/docs/adr/0007-check-every-dial.md));
+- leaf certificates issued from the inspection CA the embedder supplies
+  ([ADR 0006](../../../netproxy/docs/adr/0006-no-durable-state.md)).
+
 **When.** At `CONNECT`, after the existing host-level checks, the proxy
 terminates TLS for the `host:port` if any of these holds:
 
@@ -166,7 +186,7 @@ became stricter:
 - an inspected connection whose target would now be blocked.
 
 The client reconnects and gets the new decision. Each closure is a flow
-record on the connection's kind with its own code. A inspected connection
+record on the connection's kind with its own code. An inspected connection
 that stays open needs nothing more: its requests are authorized one by one,
 so a new rule applies to the next request. A request already in flight, and
 a connection already upgraded (WebSocket), run to their end unless the host
@@ -186,15 +206,7 @@ and passes the alias and CIDR checks again.
 key is discarded after signing). The CLI generates it with the other session
 credentials and delivers its key to the proxy the same way as the control
 API server key, so a proxy restart keeps the same CA and the sandbox's trust
-stays valid. `netproxy` receives the CA's certificate and key at
-construction and only issues leaves; it never generates a CA or chooses its
-common name (section 11). The CA lasts 30 days. Leaf certificates use ECDSA P-256
-(many clients reject Ed25519 server certs). Each leaf names only its
-admitted `CONNECT` host, gets a random serial, and is valid for 24 hours
-or until the CA expires, whichever comes first. This keeps the validity
-well under browser and OS limits (see goproxy #432). The proxy
-caches leaves for the 128 most recently used hosts. A handshake in a leaf's
-last five minutes renews it if the CA can issue a longer-lived certificate.
+stays valid. The CA lasts 30 days.
 
 **Sandbox trust.** The CLI builds the sandbox's trust files once, at session
 start, and mounts them read-only at fixed paths. Nothing is generated inside
@@ -268,19 +280,6 @@ What follows from it:
 The CA is installed in every session (rules can arrive at runtime). The CA
 never goes into the home volume.
 
-**Request forms.** The new proxy accepts exactly two:
-
-- `CONNECT`, which is the only way to reach an HTTPS destination.
-- Ordinary proxy requests with an absolute `http://` URL, for plain HTTP
-  (apt and some package mirrors need it). These never carry credentials.
-
-An ordinary proxy request with an absolute `https://` URL is blocked with a
-400 that tells the client to use `CONNECT`. Today's `DoFunc` accepts it and
-makes the TLS connection upstream itself; common clients (curl, git, npm,
-pip, Go, Node, Java with `https.proxyHost`) use `CONNECT` for HTTPS anyway.
-Dropping it leaves one way into HTTPS, so credentials only ever travel inside
-inspected `CONNECT` connections.
-
 **Two decisions.** The proxy makes two separate decisions, each in exactly
 one place:
 
@@ -291,120 +290,19 @@ one place:
    block or continue (ordinary request). A host admitted only by path allows
    is inspected, so its requests can be authorized. Alias (CNAME) deny
    checks and CIDR checks are not done here once; they run on every upstream
-   dial (below), so they still hold on a reconnect.
+   dial, so they still hold on a reconnect.
 2. **Request authorization**, for every request the proxy forwards: request
    rules, audit mode, scanners, then secret injection. It runs for every
    request form: ordinary `http://` proxy requests, HTTP/1.1 inside an
    inspected `CONNECT`, and HTTP/2 streams. The same upstream request gets
    the same decision however it reaches the proxy.
 
-**Structure.** `http.Server` accepts proxy requests. For `CONNECT` it runs
-host admission, then hijacks the connection and answers with the client's
-HTTP version. A tunnel is a copy loop with half-close, after the server-name
-check (below). A inspected
-connection is handed to `tls.Server` (leaf from the inspection CA, ALPN `h2` and
-`http/1.1`), then served by a one-connection `http.Server` whose single
-handler does request authorization for HTTP/1.1 and HTTP/2 alike, and
-forwards with `httputil.ReverseProxy` over a `http.Transport` that uses the
-pinned dialer. Ordinary `http://` requests use the same handler path after
-host admission.
-
-**Inside a tunnel.** The proxy relays a tunnel's bytes without interpreting
-them, with one exception: the start of a TLS handshake, which it follows
-until the server has answered.
-- **The TLS server name must be the `CONNECT` host.** If the client's first
-  bytes are a TLS ClientHello, its server name (SNI) must equal the host the
-  tunnel was opened for. The ClientHello travels in clear, so this needs no
-  termination. Without the check, one allowed host on a shared frontend
-  opens every site on that frontend: most CDNs serve all their customers
-  from the same addresses and pick the site by server name, so a client can
-  connect to the allowed name and ask for another one in its handshake. That
-  gets around path rules on a neighbour, and around the host allowlist
-  itself, which is how today's proxy behaves.
-- A mismatch closes the tunnel before any client byte reaches the upstream
-  and writes a flow record with its own code, naming both hosts. A
-  ClientHello without a server name, with more than one name, or with the
-  extension twice is blocked the same way: a proxy and a server that read
-  such a hello differently would disagree about the site.
-- IP-literal targets and `host-port` targets are not checked: allowing an
-  address or a host port allows whatever it serves.
-- **Anything that starts like TLS must be a ClientHello.** The check
-  classifies the first bytes by TLS record type, not by "is this a
-  handshake". A tunnel whose first record is an alert, a ChangeCipherSpec,
-  or application data is blocked, and so is an SSLv2-format hello. Passing
-  those as "not a handshake" would be a way around the check: a Go TLS
-  server drops a warning alert and then accepts the ClientHello that follows
-  it, with whatever name it carries (confirmed by experiment; OpenSSL
-  refuses the same bytes).
-- **The check follows the handshake until the server has answered.** In
-  TLS 1.3 a server may answer the first ClientHello with a HelloRetryRequest,
-  and the client then sends a second ClientHello, still in clear. A server
-  that takes the name from the second one lets a client name the allowed
-  host first and another site second (confirmed by experiment against
-  OpenSSL's test server; Go's server refuses a changed name). So the proxy
-  also reads the server's first handshake message while relaying it. If it
-  is a HelloRetryRequest, which its fixed random value shows, the client's
-  next handshake record must be a ClientHello that passes the same check
-  before it is forwarded. Records of other types the client sends before it
-  (a compatibility ChangeCipherSpec, early data) are legitimate, so they are
-  held and sent with that ClientHello once it passes: nothing the client
-  sends after a retry reaches the upstream otherwise, whatever a server
-  would have done with it. They count against the flight's 64 KiB budget
-  (below), so a client that sent more early data than that before a retry
-  is blocked. After an
-  ordinary ServerHello no further ClientHello can arrive in clear, and the
-  proxy stops reading.
-- **Cleartext inside a tunnel is not checked.** A tunnel that carries plain
-  HTTP lets the client name the site in its `Host` header and change it on
-  every request. The proxy does not block it, for two reasons. Node's
-  `fetch` sends `CONNECT` for `http://` URLs too (with the
-  `NODE_USE_ENV_PROXY` setting vibepit applies), and that is how a local
-  model server from `extra-hosts` is reached. And telling HTTP from other
-  protocols by its first bytes can be dodged, for example with a leading
-  blank line that some servers skip. This matters only where a user allows a
-  cleartext port on an address that serves several sites; no built-in preset
-  does. The threat model says so.
-- First bytes that are not TLS pass as today, since a tunnel also carries
-  other protocols (SSH over `CONNECT`). Bytes from the upstream are relayed
-  from the beginning, so protocols where the server speaks first keep
-  working; only the client's ClientHello records are held until they are
-  checked.
-- A bounded record reader holds a complete ClientHello across fragments.
-  Each hello flight has a 64 KiB wire budget including record headers.
-  A single ten-second deadline covers the TLS exchange through the final
-  ServerHello, including a retry. Ambiguous legacy SSL prefixes have up to
-  ten seconds to supply their framing. The proxy removes these deadlines
-  when it starts the ordinary byte relay. Upstream TLS alerts are forwarded
-  so clients receive the server's handshake errors.
-- On name-checked tunnels, block a ClientHello carrying the
-  `encrypted_client_hello` extension, including after a HelloRetryRequest.
-  The outer name can match the target while the inner name remains hidden.
-  This rule also blocks clients sending dummy (GREASE) ECH, even with no
-  ECH configuration. Record an ECH-specific block so users can distinguish
-  it from a name mismatch. Cover real and GREASE ECH in the handshake suite.
-  [RFC 9849, sections 6.1 and 6.2](https://www.rfc-editor.org/rfc/rfc9849.html#section-6)
-- **Built early, against real servers.** Three review rounds each found a
-  way past this check on paper, because it reads a protocol the proxy
-  doesn't terminate and servers differ in what they accept. It is built
-  right after the first acceptance test (section 13), with a harness that
-  runs every known case against OpenSSL, Go, and Node servers. A new case
-  found later is added to that harness first.
+**Inside a tunnel.** The server-name check is built. Still to build: a
+block writes a flow record with its own code, naming the `CONNECT` host and
+the server name the client sent. Encrypted ClientHello has a code of its
+own, so users can tell it from a name mismatch.
 
 **Inside an inspected connection.**
-- The request's authority must equal the `CONNECT` target (default port
-  applied): `r.Host` (the `Host` header or HTTP/2 `:authority`) and, for an
-  absolute-form request, the URL's host and scheme `https`. A mismatch gets a
-  `421 Misdirected Request`, never followed. 421 is also what tells an
-  HTTP/2 client that tries to reuse ("coalesce") the connection for another
-  host to open a new one. For HTTP/1.1 the first implementation requires
-  origin form even if an absolute URI names the correct target (400).
-  Go drops the wire Host field while parsing an absolute URI, so the
-  handler cannot independently verify both authorities. Ordinary HTTP
-  proxy requests still use absolute form. goproxy serves coalesced requests
-  (`TestMitmHTTP2Coalescing`), the new proxy deliberately does not.
-- The client must speak TLS. Only `tls.Server` reads an inspected connection,
-  so cleartext and h2c are never served; a non-TLS first byte closes the
-  connection.
 - A failed handshake with the client is recorded. A client that doesn't
   trust the inspection CA (pinned certificates, bundled roots) ends the
   handshake with an alert or just closes. Either way the proxy writes a flow
@@ -415,49 +313,17 @@ until the server has answered.
   HTTPS host only shows a failed connection).
 - HTTP/1.1 and HTTP/2 are both served. WebSocket upgrade requests are
   evaluated like any request; frames are not inspected.
-- Upstream certificates are always verified against system roots; there is no
-  option to skip verification. The proxy image must carry CA roots.
-- **Every upstream dial connects to a validated address.** Today the CIDR
-  check and the dial resolve the hostname separately, so the address dialed
-  can differ from the one checked; an inspected connection can also open
-  several upstream connections over its life. The dialer resolves the
-  hostname once per dial, getting both the CNAME chain and the addresses
-  (through the resolver the embedder supplies, section 11; the proxy
-  already queries upstream DNS directly for aliases), checks the
-  chain against deny rules and every address against the CIDR rules, and
-  dials one of those addresses, keeping the hostname for TLS verification.
-  This applies to tunnels and ordinary requests too. Addresses are IPv4
-  only for now, as today's alias query is; IPv6 would add a second lookup
-  whose chain has to be checked as well.
-- **Names from `extra-hosts` come from a static table, not from DNS.** Today
-  they reach the proxy through its container's hosts file, which
-  `net.Resolver` reads and a resolver that queries a DNS server directly
-  does not. vibepit passes them to `netproxy` as a name-to-address table
-  that the dialer consults before the resolver. The CIDR check applies to
-  those addresses as it does today, and a static entry has no alias chain.
-  An entry whose value is `host-gateway` gets the gateway's address, resolved
-  as below. An IPv6 value is a startup error for now.
-- **The alias check covers request-level denies, for tunnels.** A name in
-  the chain that a host-level deny matches blocks the dial, as today. A
-  blind tunnel leaves a second way around a deny: through a tunnel to an
-  allowed name B that aliases A, the client can ask A's server for A's pages
-  (its own TLS, `Host: A`), and a path deny on A never sees the request. So
-  a tunnel's dial is also blocked when a name in the chain matches the host
-  and port of a request-level deny. The block names A and says how to
-  reach B: give B a request rule of its own, which terminates it.
-  Inspected connections and ordinary `http://` requests need no such
-  check. Their authority is pinned to the name the client connected to (for
-  an ordinary request the URL's host overrides the `Host` header), so A's
-  pages can't be asked for through B. The check never applies A's path
-  rules to B's requests, and it never terminates a host because of what DNS
-  returned: whether a host is inspected depends on the config alone.
-- **The one exception is the authorized `host.vibepit` rewrite.** When host
-  admission rewrites `host.vibepit` on an allowed port to the configured
-  gateway, the dialer connects to exactly that gateway address without the
-  CIDR check, as today. Any other name that resolves to the same private
-  address stays blocked. Today the gateway is a name (`host-gateway`) that
-  the proxy container's hosts file resolves; vibepit resolves it once when
-  the proxy starts and gives `netproxy` the address.
+- Upstream certificates are verified against the roots the embedder gives
+  `netproxy`. For vibepit those are the proxy image's, so the image must
+  carry CA roots.
+- **vibepit's side of the dial checks.** Names from `extra-hosts` reach
+  today's proxy through its container's hosts file, which a resolver that
+  queries a DNS server directly does not read. vibepit passes them to
+  `netproxy` as the static name table. An entry whose value is
+  `host-gateway` gets the gateway's address, and an IPv6 value is a startup
+  error for now. Today the gateway is a name that the proxy container's
+  hosts file resolves; vibepit resolves it once when the proxy starts and
+  gives `netproxy` the address.
 - **A blocked dial is reported on the flow that needed it,** with today's
   codes (alias of a denied name, blocked CIDR range, resolution failed);
   `AllowFixes` is false. The dialer returns a typed error and its caller
@@ -471,11 +337,6 @@ until the server has answered.
     block body, and its `http-request` record carries the code, with the
     connection as `parent`. This also covers a reconnect late in a
     long-lived inspected connection.
-
-  An upstream that can't be reached (connection refused, timeout, bad
-  certificate) is a 502, not a block.
-- The proxy never follows redirects; the client's follow-up request is checked
-  again.
 
 **Edge cases from goproxy's history.** goproxy's fixes over the years are the
 checklist for what the new code owns. The list, with the goproxy fix behind
@@ -573,11 +434,8 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
 
 **`when` conditions.**
 - Conditions are written in `expr`: boolean expressions, no I/O, type-checked
-  at load. A stripped, CGO-disabled Linux arm64 HTTP binary built with
-  Go 1.27.4 grew by 3.41 MB with expr v1.18.1 and 8.78 MB with cel-go v0.32.0
-  when compiling and evaluating a condition. Before exposing config, verify
-  the rest of the documented expression environment and the collection
-  examples against it.
+  at load. Before exposing config, verify the rest of the documented
+  expression environment and the collection examples against it.
 - Error behaviour is the proxy's, not the engine's: any evaluation error
   makes an allow rule not match and a deny rule match. `expr` evaluates
   `||` and `&&` left to right and stops early, so a condition that reads a
@@ -1602,27 +1460,16 @@ embeddable.
   The embedder decides separately whether and where to serve the control API
   and guest DNS. This lets vvmm expose only the proxy port to the guest while
   the proxy resolves upstream names on the host.
-- **The embedder supplies the inspection CA.** Its certificate and key are
-  part of the config. `netproxy` issues and caches leaves and nothing else,
-  so a new instance presents certificates the client already trusts.
 - **The embedder may cap connections.** An option limits the connections an
   instance serves at once (tunneled and inspected together); past it, a new
   connection is blocked at once with its own code. vibepit leaves it off:
   the sandbox can only starve its own proxy. An embedder that runs the
   proxy in its own process on the host should set it. Leaf issuance is
   bounded with it, since each issuance needs a connection.
-- **The embedder supplies the resolver.** The dialer needs a name's CNAME
-  chain and its addresses from one lookup (section 1), which `net.Resolver`
-  can't give: it never reports the chain. `netproxy` defines a small
-  interface for it (a name in; the chain and the addresses out) and ships
-  one implementation that queries a given DNS server directly, as today's
-  `lookupAliases` does. vibepit uses that one with `upstream-dns`. An
-  embedder on the host can point it at the host's own resolver address, so
-  VPN and split DNS keep working, or supply its own. The contract fails
-  closed, as today: an implementation returns the whole chain or an error,
-  never an empty chain for a lookup that failed. Addresses are IPv4 only for
-  now. Names from `extra-hosts` don't go through the resolver; they come
-  from a static table in the config (section 1).
+- **The resolver.** `netproxy` takes a resolver from the embedder and ships
+  one that queries a given DNS server directly. vibepit uses that one with
+  `upstream-dns`. An embedder on the host can point it at the host's own
+  resolver address, so VPN and split DNS keep working, or supply its own.
 - **In-process subscriptions:** an embedder that wants to persist runtime
   decisions subscribes to `policy` events and stores them however it likes.
 - **`Close` leaves nothing behind.** vibepit's proxy process simply exits,

@@ -15,6 +15,7 @@ import (
 	"time"
 )
 
+// The client names the hosts, so the cache is bounded.
 const maxCachedLeaves = 128
 
 type cachedLeaf struct {
@@ -80,6 +81,8 @@ func (ca *inspectionCA) certificate(host string) (*tls.Certificate, error) {
 }
 
 func (ca *inspectionCA) issueLeaf(host string, now time.Time) (*tls.Certificate, error) {
+	// A day stays well under the validity limits browsers and operating
+	// systems enforce on leaves.
 	end := now.Add(24 * time.Hour)
 	if end.After(ca.root.NotAfter) {
 		end = ca.root.NotAfter
@@ -95,6 +98,7 @@ func (ca *inspectionCA) issueLeaf(host string, now time.Time) (*tls.Certificate,
 	} else {
 		leaf.DNSNames = []string{host}
 	}
+	// Many clients reject Ed25519 server certificates.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err

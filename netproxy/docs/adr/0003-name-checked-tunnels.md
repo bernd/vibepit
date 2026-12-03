@@ -16,4 +16,5 @@ A tunneled connection is relayed unread, with one exception: the proxy follows t
 
 - IP-literal targets are not checked: allowing an address allows whatever it serves.
 - Non-TLS protocols and server-speaks-first protocols pass unchanged.
+- A hello flight, with the records held before a second hello, has a 64 KiB budget and a ten-second deadline. A client that sent more early data than that before a retry is blocked.
 - The check reads a protocol the proxy doesn't end, and servers differ in what they accept. Every known case runs against OpenSSL, Go, and Node servers, and a new case goes into that harness first.
