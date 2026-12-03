@@ -2,12 +2,12 @@ package netproxy
 
 import (
 	"container/list"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"net"
 	"net/netip"
@@ -22,37 +22,27 @@ type cachedLeaf struct {
 	cert *tls.Certificate
 }
 
+// The embedder owns the CA. An instance only issues leaves from it, so a new
+// instance presents certificates its client already trusts.
 type inspectionCA struct {
 	root *x509.Certificate
-	key  *ecdsa.PrivateKey
+	key  crypto.Signer
 
 	mu     sync.Mutex
 	byHost map[string]*list.Element
 	recent list.List // Front is most recently used.
 }
 
-func newInspectionCA() (*inspectionCA, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
+func newInspectionCA(root *x509.Certificate, key crypto.Signer) (*inspectionCA, error) {
+	if root == nil || key == nil {
+		return nil, errors.New("inspection CA requires a certificate and its key")
 	}
-	now := time.Now()
-	root := &x509.Certificate{
-		Subject:               pkix.Name{CommonName: "Vibepit Session Inspection CA"},
-		NotBefore:             now,
-		NotAfter:              now.Add(30 * 24 * time.Hour),
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-		MaxPathLenZero:        true,
-		KeyUsage:              x509.KeyUsageCertSign,
+	if !root.BasicConstraintsValid || !root.IsCA || root.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, errors.New("inspection CA certificate cannot sign certificates")
 	}
-	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
-	if err != nil {
-		return nil, err
-	}
-	root, err = x509.ParseCertificate(der)
-	if err != nil {
-		return nil, err
+	public, ok := root.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !public.Equal(key.Public()) {
+		return nil, errors.New("inspection CA key does not match its certificate")
 	}
 	return &inspectionCA{root: root, key: key, byHost: make(map[string]*list.Element)}, nil
 }

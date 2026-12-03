@@ -288,15 +288,6 @@ func TestCancelServingContextEndsInspectedRequest(t *testing.T) {
 	}
 }
 
-func TestInnerHTTP1RequiresOriginForm(t *testing.T) {
-	// net/http has already discarded the wire Host header in absolute form.
-	route := inspectedRoute{authority: "origin.test:443"}
-	req := httptest.NewRequest(http.MethodGet, "https://origin.test/public", nil)
-	w := httptest.NewRecorder()
-	route.serveInner(w, req)
-	require.Equal(t, http.StatusBadRequest, w.Code)
-}
-
 // Most wire tests use local upstreams. Opt into loopback explicitly, as an
 // embedder must do for ordinary names and literals.
 func newLoopbackProxy(origins []inspectionOrigin, ca *inspectionCA, roots *x509.CertPool) (*inspectionProxy, error) {

@@ -74,7 +74,7 @@ func newInspectionProxy(origins []inspectionOrigin, ca *inspectionCA, roots *x50
 			continue
 		}
 		if inspect && ca == nil {
-			return nil, fmt.Errorf("%s requires a session inspection CA", key)
+			return nil, fmt.Errorf("%s requires an inspection CA", key)
 		}
 		host, port, _ := net.SplitHostPort(key)
 		tunnelName := host

@@ -15,9 +15,9 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 
 ## netproxy
 
-- [ ] Inner `Host`/`:authority` and absolute-form URL host mismatches are
+- [x] Inner `Host`/`:authority` and absolute-form URL host mismatches are
   rejected; cleartext after an inspected `CONNECT` is rejected.
-  - Partly: an HTTP/1.1 `Host` mismatch gets a 421 (`TestInspectionBoundaries`), absolute form gets a 400 (`TestInnerHTTP1RequiresOriginForm`), cleartext is closed (`TestInspectedConnectionRequiresTLS`). Missing: an HTTP/2 `:authority` mismatch.
+  - `TestInspectedConnectionServesOnlyItsAuthority`, `TestInnerAbsoluteFormTargets`, `TestInspectedConnectionRequiresTLS`.
 - [ ] Credentials are never sent upstream over `http`, cleartext inside
   `CONNECT`, or a port other than the binding's.
 - [x] Each upstream dial, including a reconnect late in a long-lived inspected
@@ -26,7 +26,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   - `TestReconnectRechecksTheWholeAnswer`, `TestCheckedAddressesRemainPinned`.
 - [ ] Allows and credential paths require every path interpretation in scope;
   `..%2F` traversal is rejected; scoped npm names still pass under `/**`.
-  - Partly: allows under both interpretations (`TestAuthorizationUsesUpstreamPath`). Missing: credential paths, the `..%2F` traversal case itself (only `%2e%2e` is tested), a scoped npm name.
+  - Partly: allows under both interpretations, the `..%2F` traversal, a scoped npm name (`TestAuthorizationUsesUpstreamPath`). Missing: credential paths.
 - [ ] Flow records in the ring buffers and on `/events` contain no query values,
   placeholders, or secret values, including for blocked requests.
 - [ ] Ordinary `http://` proxy requests get the same host admission as
@@ -42,14 +42,16 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   - `TestReconnectRechecksTheWholeAnswer`, `TestAliasRulesAtEachEntryPoint`, `TestDialSourcesAndCIDRs`.
 - [ ] A placeholder used as a query parameter name doesn't appear in the ring
   buffer entry or the `/events` output.
-- [ ] No redirect is followed by the proxy.
+- [x] No redirect is followed by the proxy.
+  - `TestProxyDoesNotFollowRedirects`.
 - [ ] Every item in "Edge cases from goproxy's history" (below) has a test:
   early client bytes, `CONNECT` reply version, `100-continue`, WebSockets
   (including an early first frame), HTTP/1.1 and HTTP/2 combinations,
   bodiless responses on kept-alive connections, trailers, SSE streaming,
   connection close, cancellation, hop-by-hop headers, malformed targets,
   certificates, and timeouts. The suite also runs under the race detector.
-- [ ] A coalesced HTTP/2 request for another host gets a 421.
+- [x] A coalesced HTTP/2 request for another host gets a 421.
+  - `TestInspectedConnectionServesOnlyItsAuthority`.
 - [ ] Event stream: a client that applies the snapshot and then every change
   ends with the same state as a fresh snapshot; a policy change from one
   client reaches every other subscriber; every stream starts with a
@@ -116,19 +118,19 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   Go, and Node servers, not only against the proxy's own parser, and the
   reading of the handshake is fuzzed.
   - Partly: every case above is tested on the wire (`tunnel_wire_test.go`, `tunnel_test.go`), the read deadlines on a fake clock, and a mismatch, a missing name, ECH, GREASE, and a changed name after a retry against OpenSSL and Node (`tunnel_interop_test.go`), with a fuzz target. Missing: the flow record, which needs flow records to exist; today the outcome is a `tunnelRefusal` naming both hosts.
-- [ ] Alias check for request-level denies: a tunnel to an allowed name that
+- [x] Alias check for request-level denies: a tunnel to an allowed name that
   aliases a name with a path deny is refused, with a reason that names it;
   the same name with a request rule of its own is inspected and reachable;
   an inspected connection is not refused for its chain; an ordinary request
   whose `Host` header names another host goes upstream under the URL's
   host.
-  - Partly: `TestAliasRulesAtEachEntryPoint`. Missing: an ordinary request whose `Host` header names another host.
+  - `TestAliasRulesAtEachEntryPoint`, `TestPlainRequestGoesUpstreamUnderItsURLHost`.
 - [ ] Dial refusals: a tunnel to a name that resolves into a blocked range gets
   a 403 on `CONNECT` and a blocked `http-connect` record; the same name
   inside an inspected connection, or as an ordinary request, gets a 403 on
   the request and a blocked `http-request` record with its parent; an
   unreachable upstream is a 502, not a block.
-  - Partly: a 403 with the block body on the request, ordinary and inspected (`TestReconnectRechecksTheWholeAnswer`); a bad upstream certificate is a 502 (`TestInspectionBoundaries`). Missing: a blocked range on `CONNECT` (only failed lookups and aliases are tested there), flow records.
+  - Partly: a 403 on `CONNECT` for a blocked range (`TestBlockedAddressRefusesConnect`) and on the request, ordinary and inspected (`TestReconnectRechecksTheWholeAnswer`); a bad upstream certificate is a 502 (`TestInspectionBoundaries`). Missing: flow records.
 - [ ] A flow record's `rule` resolves to a rule in the snapshot that carries the
   origin the embedder set.
 - [ ] Every item in "Behaviour carried over from `proxy/`" (below) has a
@@ -158,10 +160,10 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   - `TestWholeHostTLSIsEndToEnd`.
 - [ ] Deny wins over every allow, including preset and secret rules.
   - Partly: host and path denies (`TestConnectAdmission`, `TestRequestAuthorization`). Missing: preset and secret rules.
-- [ ] Path normalization rejections; case rules for allows vs denies; a single
+- [x] Path normalization rejections; case rules for allows vs denies; a single
   trailing slash is ignored on pattern and path for allows and denies, and
   `//` is still rejected.
-  - Partly: dot segments, case for allows and denies, a trailing slash on a deny (`TestAuthorizationUsesUpstreamPath`). Missing: a trailing slash on an allow, `//` and NUL in a request path.
+  - `TestAuthorizationUsesUpstreamPath`.
 - [ ] Body cap and `when` error behavior for allows vs denies.
 - [ ] Scanners run before secret injection and see the agent's original
   headers; findings never contain the matched value.
@@ -289,13 +291,13 @@ These need `netproxy` and vibepit's side together.
 
 goproxy's fixes over the years are the checklist for what the new code owns. Each item names the goproxy fix (release and PR, from its release notes and tests in v1.9.4) and how the new proxy handles it, and needs a test. Where the standard library handles it, the test pins that our glue doesn't break it.
 
-- [ ] **Early client bytes after `CONNECT`** (v1.9.3 #814, MITM and tunnel;
+- [x] **Early client bytes after `CONNECT`** (v1.9.3 #814, MITM and tunnel;
   `TestConnectEarlyClientBytes`): a client may send its TLS ClientHello in
   the same write as `CONNECT`; those bytes sit in the server's read buffer and
   are lost if the tunnel or handshake reads the raw socket. The hijacked
   `bufio.Reader` is drained first by both the copy loop and `tls.Server`.
   Test both paths with `CONNECT` and ClientHello in one write.
-  - Partly: the tunnel path (`TestPrefetchedTunnelHello`). Missing: the inspected path.
+  - `TestPrefetchedTunnelHello`, `TestPrefetchedInspectedHello`.
 - [ ] **`CONNECT` reply line** (v1.9.1 #804, issue #802; v1.8.2 #749 wrote
   `HTTP/0.0`): reply with the client's HTTP version and
   "200 Connection established".
@@ -347,10 +349,10 @@ goproxy's fixes over the years are the checklist for what the new code owns. Eac
   one-connection listener and the hijacked socket are closed when the server
   is done or the handshake fails. Test each, with a raw client that can tell
   whether the proxy closed.
-- [ ] **Request cancellation** (v1.6.0 #634; v1.2 #483/#462 contexts): a client
+- [x] **Request cancellation** (v1.6.0 #634; v1.2 #483/#462 contexts): a client
   that goes away cancels the upstream request through the request context.
   Test that a disconnect mid-request ends the upstream request.
-  - Partly: cancelling the serving context ends the upstream request (`TestCancelServingContextEndsInspectedRequest`); an abandoned request stops resolution (`TestAbandonedRequestStopsResolution`). Missing: a client that disconnects mid-request.
+  - `TestClientDisconnectEndsUpstreamRequest`, `TestCancelServingContextEndsInspectedRequest`, `TestAbandonedRequestStopsResolution`.
 - [ ] **Proxy and hop-by-hop headers** (v1.2 #460 `KeepHeader`): `ReverseProxy`
   removes hop-by-hop headers, including `Proxy-Connection` and
   `Proxy-Authorization`. The proxy adds no `X-Forwarded-*` headers.
@@ -370,10 +372,10 @@ goproxy's fixes over the years are the checklist for what the new code owns. Eac
 - [x] **Concurrency** (v1.2 #509 data race in MITM handling): run the proxy tests
   under the race detector.
   - `make test-race` runs the module under the race detector, and CI runs it.
-- [ ] **Timeouts** (no goproxy fix, but its inner MITM loop sets none): the
+- [x] **Timeouts** (no goproxy fix, but its inner MITM loop sets none): the
   one-connection servers set read-header and idle timeouts so an idle
   inspected connection doesn't hold resources forever.
-  - Set in `http.go` (read-header 10s, idle 90s). Missing: a test.
+  - `TestInspectedConnectionTimeouts`.
 
 ## Behaviour carried over from `proxy/`
 

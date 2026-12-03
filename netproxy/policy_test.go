@@ -25,6 +25,14 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 		{"recursive includes parent", "/packages", []requestRule{{paths: []string{"/packages/**"}}}, true},
 		{"empty expansion matches nothing", "/public", []requestRule{{paths: []string{}}}, false},
 		{"allow case", "/PUBLIC", []requestRule{{paths: []string{"/public"}}}, false},
+		{"encoded traversal out of allow", "/repos/acme/api/..%2F..%2Fother", []requestRule{{paths: []string{"/repos/acme/api/**"}}}, false},
+		{"scoped package name", "/@scope%2fname", []requestRule{{paths: []string{"/**"}}}, true},
+		{"empty segment", "/a//b", []requestRule{{paths: []string{"/**"}}}, false},
+		{"encoded empty segment", "/a/%2Fb", []requestRule{{paths: []string{"/**"}}}, false},
+		{"NUL", "/a%00b", []requestRule{{paths: []string{"/**"}}}, false},
+		{"allow trailing slash on path", "/public/", []requestRule{{paths: []string{"/public"}}}, true},
+		{"allow trailing slash on pattern", "/public", []requestRule{{paths: []string{"/public/"}}}, true},
+		{"two trailing slashes", "/public//", []requestRule{{paths: []string{"/public"}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			policy, err := compileRules(tc.rules)

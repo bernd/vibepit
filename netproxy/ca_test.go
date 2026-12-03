@@ -1,11 +1,15 @@
 package netproxy
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -68,13 +72,76 @@ func TestInspectedOriginsPresentSingleHostCertificates(t *testing.T) {
 	require.Equal(t, []string{names[0]}, mismatch.Certificate.DNSNames)
 }
 
+// testCA plays the embedder: it creates the CA an instance is given.
+func testCA(t *testing.T, edit func(*x509.Certificate)) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	now := time.Now()
+	root := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test Inspection CA"},
+		NotBefore:             now,
+		NotAfter:              now.Add(30 * 24 * time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLenZero:        true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	if edit != nil {
+		edit(root)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
+	require.NoError(t, err)
+	root, err = x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return root, key
+}
+
 func testInspectionCA(t *testing.T) (*inspectionCA, *x509.CertPool) {
 	t.Helper()
-	ca, err := newInspectionCA()
+	root, key := testCA(t, nil)
+	ca, err := newInspectionCA(root, key)
 	require.NoError(t, err)
 	roots := x509.NewCertPool()
-	roots.AddCert(ca.root)
+	roots.AddCert(root)
 	return ca, roots
+}
+
+func TestInspectionCAComesFromTheEmbedder(t *testing.T) {
+	root, key := testCA(t, nil)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	// A restarted instance has an empty cache and the same CA.
+	for range 2 {
+		ca, err := newInspectionCA(root, key)
+		require.NoError(t, err)
+		cert, err := ca.certificate("origin.test")
+		require.NoError(t, err)
+		_, err = cert.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "origin.test"})
+		require.NoError(t, err)
+		require.Equal(t, "Test Inspection CA", cert.Leaf.Issuer.CommonName)
+	}
+
+	_, otherKey := testCA(t, nil)
+	notCA, notCAKey := testCA(t, func(c *x509.Certificate) { c.IsCA = false; c.MaxPathLenZero = false })
+	noSign, noSignKey := testCA(t, func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageDigitalSignature })
+	for _, tc := range []struct {
+		name string
+		root *x509.Certificate
+		key  crypto.Signer
+	}{
+		{"no certificate", nil, key},
+		{"no key", root, nil},
+		{"key of another CA", root, otherKey},
+		{"not a CA", notCA, notCAKey},
+		{"cannot sign certificates", noSign, noSignKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := newInspectionCA(tc.root, tc.key)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestInspectionLeafCacheEvictsLeastRecentlyUsedHost(t *testing.T) {
@@ -113,7 +180,6 @@ func TestInspectionLeafValidity(t *testing.T) {
 			return leaf
 		}
 		first := get()
-		require.Equal(t, 30*24*time.Hour, ca.root.NotAfter.Sub(ca.root.NotBefore))
 		require.Equal(t, 24*time.Hour, first.NotAfter.Sub(first.NotBefore))
 		_, otherSessionRoots := testInspectionCA(t)
 		_, err := first.Verify(x509.VerifyOptions{Roots: otherSessionRoots, DNSName: host})
