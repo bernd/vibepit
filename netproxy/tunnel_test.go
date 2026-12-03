@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func wholeHostProxy(t *testing.T, host, addr string, report func(tunnelRefusal)) (*httptest.Server, string) {
+func wholeHostProxy(t *testing.T, host, addr string, report func(tunnelBlock)) (*httptest.Server, string) {
 	t.Helper()
 	pinned := netip.MustParseAddrPort(addr)
 	authority := net.JoinHostPort(host, fmt.Sprint(pinned.Port()))
@@ -24,7 +24,7 @@ func wholeHostProxy(t *testing.T, host, addr string, report func(tunnelRefusal))
 		authority: authority, rules: []requestRule{{}},
 	}}, nil, nil)
 	require.NoError(t, err)
-	proxy.onTunnelRefusal = report
+	proxy.onTunnelBlock = report
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
 	t.Cleanup(proxy.closeIdleConnections)
@@ -85,7 +85,7 @@ func TestWholeHostTLSIsEndToEnd(t *testing.T) {
 	}
 }
 
-func TestTunnelRefusesUnboundServerNameBeforeForwarding(t *testing.T) {
+func TestTunnelBlocksUnboundServerNameBeforeForwarding(t *testing.T) {
 	for _, serverName := range []string{"other.test", "127.0.0.1"} {
 		t.Run(serverName, func(t *testing.T) {
 			ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -160,14 +160,14 @@ func TestTunnelRelaysUpstreamTLSRejection(t *testing.T) {
 	up.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MaxVersion: tls.VersionTLS12}
 	up.StartTLS()
 	defer up.Close()
-	outcomes := make(chan tunnelRefusal, 1)
-	proxy, authority := wholeHostProxy(t, "origin.test", up.Listener.Addr().String(), func(f tunnelRefusal) { outcomes <- f })
+	outcomes := make(chan tunnelBlock, 1)
+	proxy, authority := wholeHostProxy(t, "origin.test", up.Listener.Addr().String(), func(f tunnelBlock) { outcomes <- f })
 	conn := openTunnel(t, proxy, authority)
 	client := tls.Client(conn, &tls.Config{ServerName: "origin.test", RootCAs: roots, MinVersion: tls.VersionTLS13})
 	require.ErrorContains(t, client.Handshake(), "protocol version")
 	select {
 	case f := <-outcomes:
-		t.Fatalf("upstream TLS alert reported as a policy refusal: %+v", f)
+		t.Fatalf("upstream TLS alert reported as a policy block: %+v", f)
 	default:
 	}
 }

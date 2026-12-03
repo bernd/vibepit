@@ -39,12 +39,12 @@ func testECHConfig(t *testing.T) []byte {
 	return data
 }
 
-func TestRealECHRefusedBeforeForwarding(t *testing.T) {
+func TestRealECHBlockedBeforeForwarding(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer ln.Close()
-	outcomes := make(chan tunnelRefusal, 1)
-	proxy, authority := wholeHostProxy(t, "origin.test", ln.Addr().String(), func(f tunnelRefusal) { outcomes <- f })
+	outcomes := make(chan tunnelBlock, 1)
+	proxy, authority := wholeHostProxy(t, "origin.test", ln.Addr().String(), func(f tunnelBlock) { outcomes <- f })
 	conn := openTunnel(t, proxy, authority)
 	client := tls.Client(conn, &tls.Config{
 		ServerName: "inner.test", EncryptedClientHelloConfigList: testECHConfig(t), MinVersion: tls.VersionTLS13,
@@ -55,7 +55,7 @@ func TestRealECHRefusedBeforeForwarding(t *testing.T) {
 		require.Equal(t, "tunnel_encrypted_client_hello", f.Code)
 		require.Equal(t, authority, f.Authority)
 	case <-time.After(time.Second):
-		t.Fatal("missing ECH refusal")
+		t.Fatal("missing ECH block")
 	}
 	up, err := ln.Accept()
 	require.NoError(t, err)

@@ -181,8 +181,8 @@ func TestInspectionLeafValidity(t *testing.T) {
 		}
 		first := get()
 		require.Equal(t, 24*time.Hour, first.NotAfter.Sub(first.NotBefore))
-		_, otherSessionRoots := testInspectionCA(t)
-		_, err := first.Verify(x509.VerifyOptions{Roots: otherSessionRoots, DNSName: host})
+		_, otherCARoots := testInspectionCA(t)
+		_, err := first.Verify(x509.VerifyOptions{Roots: otherCARoots, DNSName: host})
 		var untrusted x509.UnknownAuthorityError
 		require.ErrorAs(t, err, &untrusted)
 		time.Sleep(12 * time.Hour)

@@ -225,7 +225,7 @@ func TestDialSourcesAndCIDRs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := d.candidates(t.Context(), tc.name, "443", tc.hostPort, false)
 			if tc.code != "" {
-				var block *dialRefusal
+				var block *dialBlock
 				require.ErrorAs(t, err, &block)
 				require.Equal(t, tc.code, block.code)
 				require.Empty(t, got)
@@ -261,7 +261,7 @@ func TestCheckedAddressesRemainPinned(t *testing.T) {
 	require.Equal(t, netip.MustParseAddr("192.0.2.10"), got[0])
 }
 
-func TestLookupFailureRefusesConnect(t *testing.T) {
+func TestLookupFailureBlocksConnect(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		answer Resolution
@@ -316,7 +316,7 @@ func TestAbandonedRequestStopsResolution(t *testing.T) {
 	<-done
 }
 
-func TestLookupTimeoutIsARefusal(t *testing.T) {
+func TestLookupTimeoutIsABlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d, err := newUpstreamDialer(upstreamConfig{resolver: resolveFunc(func(ctx context.Context, _ string) (Resolution, error) {
 			<-ctx.Done()
@@ -324,9 +324,9 @@ func TestLookupTimeoutIsARefusal(t *testing.T) {
 		})})
 		require.NoError(t, err)
 		_, err = d.dial(t.Context(), "origin.test", "443", false, false)
-		var refused *dialRefusal
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, "resolution_failed", refused.code)
+		var blocked *dialBlock
+		require.ErrorAs(t, err, &blocked)
+		require.Equal(t, "resolution_failed", blocked.code)
 	})
 }
 

@@ -7,7 +7,7 @@ The user wants two things that need the proxy to see inside HTTPS:
 
 1. **Finer filtering:** allow or deny by HTTP method and path (for example,
    read-only access to five GitHub repos), not just whole hosts.
-2. **Secret injection:** the agent uses tokens (for example a GitHub token)
+2. **Secret injection:** the agent uses secrets (for example a GitHub token)
    without the real value ever entering the sandbox.
 
 A third goal came out of the discussion: an **audit mode** that shows every
@@ -29,7 +29,7 @@ in the sandbox.
 
 - Request-level allow and deny rules (method, path, optional `expr`
   condition) on selected hosts.
-- Secret injection: tokens live on the host and in proxy memory only; the
+- Secret injection: values live on the host and in proxy memory only; the
   sandbox sees a placeholder.
 - Session-wide audit mode plus a monitor action that drafts rules from
   observed requests.
@@ -40,7 +40,7 @@ in the sandbox.
 
 ## Non-goals (first version)
 
-- Request-level holds (path refusals are immediate 403s).
+- Request-level holds (path blocks are immediate 403s).
 - GraphQL matching beyond "query only" (operation names, fields), and MCP or
   other protocol-aware matching.
 - Automatic refresh of expired secrets (manual `vibepit secret refresh`
@@ -60,7 +60,7 @@ in the sandbox.
 - Changing the `default` preset (it keeps `vcs-github`).
 - Chaining through an upstream (corporate) proxy. The current proxy doesn't
   either; with the new dialer it would be a dialer option.
-- Approving credential grants on first use, like a hold; see
+- Approving grants on first use, like a hold; see
   `netproxy/docs/open-questions.md`. This project uses `vibepit trust`.
 - Telemetry exporter configuration in vibepit. `netproxy` provides the
   telemetry APIs now; vibepit keeps exporting off.
@@ -114,7 +114,7 @@ In `netproxy`:
 - [Build on the standard library, not goproxy](../../../netproxy/docs/adr/0001-standard-library-not-goproxy.md)
 - [Inspect only where a rule, secret, or audit mode needs it](../../../netproxy/docs/adr/0002-inspect-only-where-needed.md)
 - [Check the TLS server name on tunneled connections](../../../netproxy/docs/adr/0003-name-checked-tunnels.md)
-- [Match paths under two interpretations, and reject instead of normalizing](../../../netproxy/docs/adr/0004-path-matching-two-interpretations.md)
+- [Match paths under two interpretations, and block instead of normalizing](../../../netproxy/docs/adr/0004-path-matching-two-interpretations.md)
 - [Use expr for rule conditions](../../../netproxy/docs/adr/0005-expr-for-conditions.md)
 - [Own no durable state; the embedder supplies what must last](../../../netproxy/docs/adr/0006-no-durable-state.md)
 - [Resolve once per dial and check every dial; IPv4 only](../../../netproxy/docs/adr/0007-check-every-dial.md)
@@ -162,15 +162,15 @@ change (a decision or a rule add) the proxy runs host admission again,
 without holds, for each open connection and closes those whose outcome
 became stricter:
 
-- a tunnel whose target would now be refused or inspected;
-- an inspected connection whose target would now be refused.
+- a tunnel whose target would now be blocked or inspected;
+- an inspected connection whose target would now be blocked.
 
 The client reconnects and gets the new decision. Each closure is a flow
 record on the connection's kind with its own code. A inspected connection
 that stays open needs nothing more: its requests are authorized one by one,
 so a new rule applies to the next request. A request already in flight, and
 a connection already upgraded (WebSocket), run to their end unless the host
-itself is now refused. A change that only loosens policy closes nothing.
+itself is now blocked. A change that only loosens policy closes nothing.
 Each tunnel keeps the alias chain from its dial, and the re-check matches
 the new rules against that chain too: a deny on A also closes a tunnel to
 its alias B. No new lookup is made, and CIDR results stay as they were at
@@ -274,7 +274,7 @@ never goes into the home volume.
 - Ordinary proxy requests with an absolute `http://` URL, for plain HTTP
   (apt and some package mirrors need it). These never carry credentials.
 
-An ordinary proxy request with an absolute `https://` URL is rejected with a
+An ordinary proxy request with an absolute `https://` URL is blocked with a
 400 that tells the client to use `CONNECT`. Today's `DoFunc` accepts it and
 makes the TLS connection upstream itself; common clients (curl, git, npm,
 pip, Go, Node, Java with `https.proxyHost`) use `CONNECT` for HTTPS anyway.
@@ -287,8 +287,8 @@ one place:
 1. **Host admission**, shared by both entry points: at `CONNECT`, and for
    each ordinary `http://` request (which has no `CONNECT` phase; today's
    `checkRequest` does this for both). It applies host-level allows and
-   denies and holds, and yields refuse, tunnel, or terminate (`CONNECT`) or
-   refuse or continue (ordinary request). A host admitted only by path allows
+   denies and holds, and yields block, tunnel, or inspect (`CONNECT`) or
+   block or continue (ordinary request). A host admitted only by path allows
    is inspected, so its requests can be authorized. Alias (CNAME) deny
    checks and CIDR checks are not done here once; they run on every upstream
    dial (below), so they still hold on a reconnect.
@@ -324,14 +324,14 @@ until the server has answered.
 - A mismatch closes the tunnel before any client byte reaches the upstream
   and writes a flow record with its own code, naming both hosts. A
   ClientHello without a server name, with more than one name, or with the
-  extension twice is refused the same way: a proxy and a server that read
+  extension twice is blocked the same way: a proxy and a server that read
   such a hello differently would disagree about the site.
 - IP-literal targets and `host-port` targets are not checked: allowing an
   address or a host port allows whatever it serves.
 - **Anything that starts like TLS must be a ClientHello.** The check
   classifies the first bytes by TLS record type, not by "is this a
   handshake". A tunnel whose first record is an alert, a ChangeCipherSpec,
-  or application data is refused, and so is an SSLv2-format hello. Passing
+  or application data is blocked, and so is an SSLv2-format hello. Passing
   those as "not a handshake" would be a way around the check: a Go TLS
   server drops a warning alert and then accepts the ClientHello that follows
   it, with whatever name it carries (confirmed by experiment; OpenSSL
@@ -351,12 +351,12 @@ until the server has answered.
   sends after a retry reaches the upstream otherwise, whatever a server
   would have done with it. They count against the flight's 64 KiB budget
   (below), so a client that sent more early data than that before a retry
-  is refused. After an
+  is blocked. After an
   ordinary ServerHello no further ClientHello can arrive in clear, and the
   proxy stops reading.
 - **Cleartext inside a tunnel is not checked.** A tunnel that carries plain
   HTTP lets the client name the site in its `Host` header and change it on
-  every request. The proxy does not refuse it, for two reasons. Node's
+  every request. The proxy does not block it, for two reasons. Node's
   `fetch` sends `CONNECT` for `http://` URLs too (with the
   `NODE_USE_ENV_PROXY` setting vibepit applies), and that is how a local
   model server from `extra-hosts` is reached. And telling HTTP from other
@@ -376,11 +376,11 @@ until the server has answered.
   ten seconds to supply their framing. The proxy removes these deadlines
   when it starts the ordinary byte relay. Upstream TLS alerts are forwarded
   so clients receive the server's handshake errors.
-- On name-checked tunnels, refuse a ClientHello carrying the
+- On name-checked tunnels, block a ClientHello carrying the
   `encrypted_client_hello` extension, including after a HelloRetryRequest.
   The outer name can match the target while the inner name remains hidden.
-  This rule also refuses clients sending dummy (GREASE) ECH, even with no
-  ECH configuration. Record an ECH-specific refusal so users can distinguish
+  This rule also blocks clients sending dummy (GREASE) ECH, even with no
+  ECH configuration. Record an ECH-specific block so users can distinguish
   it from a name mismatch. Cover real and GREASE ECH in the handshake suite.
   [RFC 9849, sections 6.1 and 6.2](https://www.rfc-editor.org/rfc/rfc9849.html#section-6)
 - **Built early, against real servers.** Three review rounds each found a
@@ -438,12 +438,12 @@ until the server has answered.
   An entry whose value is `host-gateway` gets the gateway's address, resolved
   as below. An IPv6 value is a startup error for now.
 - **The alias check covers request-level denies, for tunnels.** A name in
-  the chain that a host-level deny matches refuses the dial, as today. A
+  the chain that a host-level deny matches blocks the dial, as today. A
   blind tunnel leaves a second way around a deny: through a tunnel to an
   allowed name B that aliases A, the client can ask A's server for A's pages
   (its own TLS, `Host: A`), and a path deny on A never sees the request. So
-  a tunnel's dial is also refused when a name in the chain matches the host
-  and port of a request-level deny. The refusal names A and says how to
+  a tunnel's dial is also blocked when a name in the chain matches the host
+  and port of a request-level deny. The block names A and says how to
   reach B: give B a request rule of its own, which terminates it.
   Inspected connections and ordinary `http://` requests need no such
   check. Their authority is pinned to the name the client connected to (for
@@ -458,14 +458,14 @@ until the server has answered.
   address stays blocked. Today the gateway is a name (`host-gateway`) that
   the proxy container's hosts file resolves; vibepit resolves it once when
   the proxy starts and gives `netproxy` the address.
-- **A refused dial is reported on the flow that needed it,** with today's
+- **A blocked dial is reported on the flow that needed it,** with today's
   codes (alias of a denied name, blocked CIDR range, resolution failed);
   `AllowFixes` is false. The dialer returns a typed error and its caller
   maps it:
   - *Tunnel:* the proxy dials before it answers, so the `CONNECT` gets a 403
     with a body, and the `http-connect` (or `host-port`) record carries the
-    block. Today a refused `CONNECT` is closed without a response; every
-    refusal at `CONNECT` now answers 403.
+    block. Today a blocked `CONNECT` is closed without a response; every
+    block at `CONNECT` now answers 403.
   - *Request* (ordinary `http://`, or inside an inspected connection, whose
     `CONNECT` was answered before any dial): the request gets a 403 with the
     block body, and its `http-request` record carries the code, with the
@@ -511,7 +511,7 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
 - Allows add up; any matching deny wins. As in today's `proxy/policy.go`,
   one policy type in `netproxy` is the only place decisions combine, now with
   a request-level decision too.
-- A host with only path allows refuses unmatched requests with a 403
+- A host with only path allows blocks unmatched requests with a 403
   "not allowlisted".
 - A host-level deny blocks at `CONNECT`; a path deny blocks the requests it
   matches.
@@ -545,7 +545,7 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   Servers commonly treat the two as the same page, so a deny has to cover
   both, and for an allow the path stays under the same prefix. `request.path`
   in a `when` condition has it removed as well (the root stays `/`). The
-  original bytes are forwarded, and `//` is still rejected.
+  original bytes are forwarded, and `//` is still blocked.
 - Normalization applies only when a decision depends on a path pattern for
   that host (path rules, or a secret's inject paths). Other inspected
   requests, such as audit-mode traffic on hosts without rules, are forwarded
@@ -557,7 +557,7 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   - an allow, and a credential's inject paths, match only if **every**
     interpretation is in scope;
   - a deny matches if **any** interpretation matches.
-- Reject (do not rewrite) requests with `.` or `..` segments, `//`, or NUL in
+- Block (do not rewrite) requests with `.` or `..` segments, `//`, or NUL in
   either interpretation when a path pattern is evaluated, so
   `/repos/acme/api/..%2F..%2Fother` can't match an allow on
   `/repos/acme/api/**` and reach `/repos/other` with a credential. Forward
@@ -589,7 +589,7 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   `request.git.updates`.
 - A condition that references `request.path` is a path decision and follows
   the path rules above, even on a rule without `paths`: the request is
-  rejected if either interpretation contains `.`, `..`, `//`, or NUL, and the
+  blocked if either interpretation contains `.`, `..`, `//`, or NUL, and the
   condition is evaluated once per interpretation. An allow matches only if it
   is true for every interpretation; a deny matches if it is true for any.
 - `request.param(name)` and `request.header(name)` must be unambiguous.
@@ -859,7 +859,7 @@ config error.
 `hosts` is a full DNS name. A `*` anywhere in it, an IP address, or a
 trailing dot is a config error, in built-in and inline services alike. A
 wildcard binding on a domain shared by many tenants (`*.amazonaws.com`,
-`*.githubusercontent.com`, `*.vercel.app`) would send the token to any
+`*.githubusercontent.com`, `*.vercel.app`) would send the credential to any
 tenant's server. Claude Code on the web accepts `*.` on shared-environment
 secrets; vibepit doesn't. A rule with `secret` may still use a wildcard
 host, since rules can't widen a binding: the credential is only attached
@@ -872,9 +872,9 @@ public package registries (`registry.npmjs.org`, `registry.yarnpkg.com`,
 `npm.jsr.io`, `rubygems.org`, and the like; Claude Code on the web keeps a
 similar list). An inject entry bound to one of them is a config error
 naming the host, unless that entry sets `public-registry: true`. These hosts
-serve anonymous downloads in bulk, so a stray token adds exposure on
+serve anonymous downloads in bulk, so a stray credential adds exposure on
 high-volume traffic and can break public fetches (a registry that rejects
-an unknown token fails the request rather than ignoring the header). The
+an unknown credential fails the request rather than ignoring the header). The
 opt-in covers real use, such as private npm packages on
 `registry.npmjs.org`; GitHub's own registries (`npm.pkg.github.com`) are
 not on the list. The list is vibepit policy, passed to `netproxy` as data
@@ -929,7 +929,7 @@ Sources: `env` and `command`.
 `vibepit-secret-github-<random>`), stable for the session, set in the sandbox
 env for each name in the service's `env`. It exists so tools like `gh` run;
 it carries no value. A script that reads the variable directly gets the
-placeholder, not a usable token; the docs say so, as Claude Code on the
+placeholder, not a usable value; the docs say so, as Claude Code on the
 web's do for its fixed `proxy-injected` placeholder.
 - **Only for active secrets.** A secret is *active* in a session when the
   session's config has a grant for it, or when audit mode is on. An active
@@ -937,7 +937,7 @@ web's do for its fixed `proxy-injected` placeholder.
   of the secret is inspected (section 1), whether a grant names that host
   or not. Both parts are needed. Without the placeholder a tool has nothing
   to send, and without termination on all binding hosts the placeholder
-  would travel through a tunnel as if it were a token: a grant on
+  would travel through a tunnel as if it were a credential: a grant on
   `api.github.com` alone would leave git sending it to a tunneled
   `github.com` and getting a 401.
 - A secret that is configured globally but not active leaves the env alone
@@ -965,7 +965,7 @@ web's do for its fixed `proxy-injected` placeholder.
   a header, a path, and a query; only Basic auth needs decoding first.
   Secret names are limited to the same characters.
 
-Some clients check a token's shape before sending it (a prefix, a length,
+Some clients check a secret's shape before sending it (a prefix, a length,
 a character set). A service definition may set `placeholder`, a template
 with literal parts and exactly one `{random:N}`, for example
 `placeholder: "ghp_{random:36}"`:
@@ -989,7 +989,7 @@ credential). A secret's *binding hosts* are the host and port of its
   (no deny matches), and the host and path fall within one of X's `inject`
   entries, the proxy sets that entry's header to the formatted value. It
   does so whether the agent sent the header or not, and replaces every value
-  the agent sent for it (placeholder, an empty value, or a token of its
+  the agent sent for it (placeholder, an empty value, or a credential of its
   own). Git and many SDKs send no `Authorization` until a server answers
   401, so the proxy can't wait for one: with the header set on the first
   request, the server never challenges, and git needs no credential helper
@@ -1048,7 +1048,7 @@ credential). A secret's *binding hosts* are the host and port of its
   implemented as the first request scanner (section 6); stripping the
   service's own header stays part of injection.
 
-**Where credential grants come from.** A credential grant is an allow rule
+**Where grants come from.** A grant is an allow rule
 or preset use with `secret`.
 - **Grants in the global config apply to every project the user has
   approved** (below). That is their definition, and the docs say so plainly:
@@ -1061,12 +1061,12 @@ or preset use with `secret`.
 **Project trust (`vibepit trust`).** A project config is written by whoever
 wrote the repo, and it decides where the sandbox may connect: hosts, DNS
 names, presets, ports on the user's own machine (`allow-host-ports`), and
-credential grants. The home volume, with the agents' logins in it, is shared
-by every project, and global credential grants work in every project, so
+grants. The home volume, with the agents' logins in it, is shared
+by every project, and global grants work in every project, so
 the allow list of a freshly cloned repo is enough to send data out. vibepit
 therefore uses no project config the user hasn't approved, the way
 `direnv allow` and `mise trust` work. This covers the whole file, not only
-credential grants.
+grants.
 - **What is approved.** Two things, both bound to the project's resolved
   root path and stored on the host outside the repo:
   1. *The project config,* as a hash of its parsed, canonical form, so
@@ -1074,7 +1074,7 @@ credential grants.
      again.
   2. *The effective credential policy.* vibepit expands the merged config
      (global plus project, sets and presets resolved, built-in presets
-     included) into a canonical list of credential grants: per secret, the
+     included) into a canonical list of grants: per secret, the
      HTTPS origin, methods, path patterns, `when` conditions, and every deny
      on that origin. It is hashed for the grants the project contributes to
      (its own grants, or entries it adds to a set that a grant references).
@@ -1090,7 +1090,7 @@ credential grants.
   renewed, and the next start asks.
 - **What the user sees.** `vibepit trust`, run in the project directory,
   lists what the project config adds beyond the global config: allowed
-  hosts and DNS names, presets, host ports, and credential grants per
+  hosts and DNS names, presets, host ports, and grants per
   secret. Grants that paths can't limit (the GraphQL presets) are flagged as
   "all repositories this token can access". It also lists the global grants
   that become usable in this project. Then it asks for approval.
@@ -1141,7 +1141,7 @@ hash of the value.
 - **Position in the pipeline:** rule evaluation, then scanners, then
   secret injection, then forwarding. Scanners see the request exactly as
   the agent sent it; running after injection would flag every injected
-  token.
+  credential.
 - **Interface (in `netproxy`):** an scanner receives the request target,
   method, path, query, and headers, and returns findings. Each finding names
   the scanner and rule, the location (header name, path, query, or later a
@@ -1157,7 +1157,7 @@ hash of the value.
 - **vibepit chooses the scanners;** `netproxy` ships none besides what the
   caller registers. With no scanners registered, no scanning work runs.
 - **Scanners only tighten.** A finding can alert or block; nothing an
-  scanner returns can allow a request that policy refused.
+  scanner returns can allow a request that policy blocked.
 - **Coverage:** scanners see every request that goes through request
   authorization: inspected connections and ordinary `http://` proxy
   requests, not tunnels. Broad scanning
@@ -1173,7 +1173,7 @@ hash of the value.
   config error, so a cloned repo can't relax path allows.
 - Terminates TLS on every allowed host on port 443 (section 1) and logs
   every request with method and path.
-- Requests refused only for not matching a path allow are let through and
+- Requests blocked only for not matching a path allow are let through and
   logged as "would block".
 - Not relaxed: the host allowlist (unlisted hosts are still blocked or held),
   host-level denies, explicit path denies, and scanner blocks (such as a
@@ -1226,7 +1226,7 @@ hash of the value.
   path, query parameter names, reason text). Redacting only the scanner's
   finding is not enough, since the request entry itself carries those
   fields.
-- New block codes for request-rule refusals, host mismatch, placeholder
+- New block codes for request-rule blocks, host mismatch, placeholder
   misuse, missing secret values, failed client handshakes, server-name
   mismatches in tunnels, and connections closed by a policy change. None of them can be fixed by allowing the target. A
   request-level "not allowlisted" can be fixed, but only by a rule with a
@@ -1251,7 +1251,7 @@ protocol-specific.
   - `http-request`: a request the proxy authorizes, inside an inspected
     connection (`mode: inspected`) or as an ordinary `http://` request
     (`mode: plain`); target `{host, port}`, details method, path, query
-    parameter names, status. Path refusals, scanner findings, audit
+    parameter names, status. Path blocks, scanner findings, audit
     "would block" records, and the monitor's path actions work the same for
     both modes; only `inspected` requests can carry a credential.
   - `dns-query`: target `{domain}`, details query type.
@@ -1271,13 +1271,13 @@ protocol-specific.
   replaces `LogEntry` on the wire; the fields from section 8 above (method,
   path, status, mode, secret, audit marker) live in the `http-request`
   details. The `id` is unique within one proxy instance.
-- **One record per flow, written when its outcome is known.** A refusal is
+- **One record per flow, written when its outcome is known.** A block is
   written at once. A forwarded request is written when the response status
   arrives or the upstream fails, not when the body ends, so a long download
   or an event stream shows up while it runs. A connection gets one
   `http-connect` record when its admission is decided: for an inspected
   connection that is at `CONNECT`, before any dial; for a tunnel it is after
-  the dial, so a refused dial is that record's block. Later events on the
+  the dial, so a blocked dial is that record's block. Later events on the
   connection (a failed client handshake, a server-name mismatch, a closure
   after a policy change) are records of their own that name it as `parent`.
 - **Rule identity.** Every rule in `netproxy`'s config has an ID that
@@ -1311,7 +1311,7 @@ protocol-specific.
 - **`http-request` targets are not allowable.** Their target is
   `{host, port}`, so allowing one through `/decisions` could only produce a
   whole-host rule, which would remove the very path restriction that
-  refused the request. The proxy marks them `allowable: false`, and
+  blocked the request. The proxy marks them `allowable: false`, and
   `/decisions` refuses them for every action: a deny or reject of a whole
   host is made on its `http-connect` target. A request is allowed or denied
   by a rule with its method and path, through the rules endpoint.
@@ -1507,7 +1507,7 @@ slow subscriber instead of blocking; keepalive comments.
   binding, a credential the client sent itself), and failed client
   handshakes (the client doesn't trust the inspection CA).
 - Hosts tab: tunnel/inspected marker; shadowed-rule warnings.
-- On a refused request entry the monitor offers: allow exact path, allow a
+- On a blocked request entry the monitor offers: allow exact path, allow a
   prefix, deny the path. These write object entries with literal hosts and
   paths to the project config. The sandbox chooses the path, and the pattern
   language has no escape, so a path whose decoded form contains `*`, `{`, or
@@ -1520,7 +1520,7 @@ slow subscriber instead of blocking; keepalive comments.
   writes `secret`, `{set}`
   references, sets, or presets, so it cannot widen where a secret goes. A
   saved allow never changes the approved credential policy. A saved deny on
-  an origin that has a credential grant narrows it (denies on that origin
+  an origin that has a grant narrows it (denies on that origin
   are part of the list). Either way the save is the user's own, so it keeps
   the project's approval (section 5) and the next startup doesn't ask.
 - The approve screen and host-level holds are unchanged in behavior.
@@ -1628,7 +1628,7 @@ embeddable.
 - **`Close` leaves nothing behind.** vibepit's proxy process simply exits,
   but an embedder keeps running, so being disposable needs a contract.
   `Close` closes every listener given to the instance; ends open holds,
-  refusing their requests; closes every connection it owns (tunnels,
+  blocking their requests; closes every connection it owns (tunnels,
   inspected connections, upgraded ones such as WebSockets, ordinary
   requests, and idle upstream connections); ends every event subscription;
   stops its timers; drops secret values; and returns once its goroutines
@@ -1709,7 +1709,7 @@ TUI. Also where the proxy's config lives and what survives a restart:
   config, CLI inputs such as `-a` and `-p`, sets and presets expanded) plus
   the rules saved during the session, appended in order. Nothing reads the
   config files again mid-session. A re-read would pick up edits made since
-  startup, such as a `git pull` that adds credential grants, and a proxy
+  startup, such as a `git pull` that adds grants, and a proxy
   restart would then load them without the trust check (section 5). Manual
   edits to the config files take effect in the next session; the docs say
   so. `--no-save` decisions are never appended, so a restart drops them.
@@ -1814,7 +1814,7 @@ update; the changelog and the update docs say so.
   accepts that the check doesn't know yet), request rules binding a name and
   not a server (section 2), server-side branch protection as the only
   control for force pushes (section 2), placeholders that scripts
-  reading the variable can't use as tokens, an endpoint inside a binding
+  reading the variable can't use as credentials, an endpoint inside a binding
   that echoes request headers giving the credential back to the agent
   (section 5),
   and that OAuth tokens from agent logins still live in the sandbox's home
@@ -1828,7 +1828,7 @@ update; the changelog and the update docs say so.
   ordered by failure class, each with its fix:
   - certificate errors: which variable or tool config file the tool reads
     (section 1), and pointing it at the bundle; never disable verification;
-  - 403 with a vibepit body: a policy refusal; don't retry or route around
+  - 403 with a vibepit body: a policy block; don't retry or route around
     it, report the host and path; allowing it is the user's action on the
     host (`allow-http`, the monitor, the prompt);
   - "secret not loaded": the user runs `vibepit secret refresh` on the host;

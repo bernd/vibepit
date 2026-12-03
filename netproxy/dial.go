@@ -89,12 +89,12 @@ func checkedPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-type dialRefusal struct{ code, reason string }
+type dialBlock struct{ code, reason string }
 
-func (e *dialRefusal) Error() string { return e.reason }
+func (e *dialBlock) Error() string { return e.reason }
 
 func writeUpstreamError(w http.ResponseWriter, _ *http.Request, err error) {
-	var block *dialRefusal
+	var block *dialBlock
 	if errors.As(err, &block) {
 		http.Error(w, block.reason, http.StatusForbidden)
 		return
@@ -129,19 +129,19 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 		return nil, ctx.Err()
 	}
 	if err != nil || len(answer.Addresses) == 0 {
-		return nil, &dialRefusal{"resolution_failed", "IPv4 resolution failed for " + host}
+		return nil, &dialBlock{"resolution_failed", "IPv4 resolution failed for " + host}
 	}
 	for _, alias := range answer.Aliases {
 		name, err := canonicalDNSName(alias)
 		if err != nil {
-			return nil, &dialRefusal{"resolution_failed", "invalid alias in resolution for " + host}
+			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
 		}
 		deny := d.aliasRules[net.JoinHostPort(name, port)]
 		if deny == denyHostAlias {
-			return nil, &dialRefusal{"denied", "alias of denied domain " + name}
+			return nil, &dialBlock{"denied", "alias of denied domain " + name}
 		}
 		if tunnel && deny == denyTunnelAlias {
-			return nil, &dialRefusal{"denied", "alias of domain with request deny " + name + "; configure request inspection on " + host}
+			return nil, &dialBlock{"denied", "alias of domain with request deny " + name + "; configure request inspection on " + host}
 		}
 	}
 	// Keep an owned copy of the values checked, even if a resolver caches its answers.
@@ -149,11 +149,11 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 	for _, address := range answer.Addresses {
 		ip := address.Unmap()
 		if !ip.Is4() {
-			return nil, &dialRefusal{"resolution_failed", "expected IPv4 address for " + host}
+			return nil, &dialBlock{"resolution_failed", "expected IPv4 address for " + host}
 		}
 		contains := func(p netip.Prefix) bool { return p.Contains(ip) }
 		if ip.IsUnspecified() || (!slices.ContainsFunc(d.config.allowCIDRs, contains) && slices.ContainsFunc(d.config.blockCIDRs, contains)) {
-			return nil, &dialRefusal{"blocked_cidr", "blocked IP address " + ip.String()}
+			return nil, &dialBlock{"blocked_cidr", "blocked IP address " + ip.String()}
 		}
 		checked = append(checked, ip)
 	}

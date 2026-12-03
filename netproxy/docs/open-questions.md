@@ -111,10 +111,10 @@ it.
   block codes.
 - The exact GitHub preset rule lists (verify paths against GitHub's git smart
   HTTP, REST, and LFS docs), including the REST ref, tag, and release
-  endpoints `github-write` refuses.
-- How a refused push reads in git's output: a `403` with a `text/plain`
+  endpoints `github-write` blocks.
+- How a blocked push reads in git's output: a `403` with a `text/plain`
   body, or a `200` carrying a `report-status` `ng <ref> <reason>` line per
-  refused ref, which git prints next to the ref. The decision stays
+  blocked ref, which git prints next to the ref. The decision stays
   per request either way.
 - The exact public-registry list, and which built-in services need a
   `placeholder` template (check each client for local token checks).

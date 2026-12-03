@@ -89,8 +89,8 @@ func TestTunnelTLSInteroperability(t *testing.T) {
 	for _, implementation := range []string{"openssl", "node"} {
 		t.Run(implementation, func(t *testing.T) {
 			addr, roots := externalTLSServer(t, implementation)
-			outcomes := make(chan tunnelRefusal, 1)
-			proxy, authority := wholeHostProxy(t, "origin.test", addr, func(f tunnelRefusal) { outcomes <- f })
+			outcomes := make(chan tunnelBlock, 1)
+			proxy, authority := wholeHostProxy(t, "origin.test", addr, func(f tunnelBlock) { outcomes <- f })
 			proxyURL, err := url.Parse(proxy.URL)
 			require.NoError(t, err)
 			tr := &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{
@@ -120,7 +120,7 @@ func TestTunnelTLSInteroperability(t *testing.T) {
 					case f := <-outcomes:
 						require.Equal(t, tc.code, f.Code)
 					case <-time.After(time.Second):
-						t.Fatal("missing tunnel refusal")
+						t.Fatal("missing tunnel block")
 					}
 				})
 			}
@@ -143,16 +143,16 @@ func TestTunnelTLSInteroperability(t *testing.T) {
 				require.NoError(t, err)
 				select {
 				case f := <-outcomes:
-					require.Equal(t, tunnelRefusal{Authority: authority, ServerName: "other.test", Code: "tunnel_server_name"}, f)
+					require.Equal(t, tunnelBlock{Authority: authority, ServerName: "other.test", Code: "tunnel_server_name"}, f)
 				case <-time.After(time.Second):
-					t.Fatal("missing tunnel refusal")
+					t.Fatal("missing tunnel block")
 				}
 			})
 		})
 	}
 }
 
-func TestOpenSSLGREASERefusal(t *testing.T) {
+func TestOpenSSLGREASEBlock(t *testing.T) {
 	bin, err := exec.LookPath("openssl")
 	if err != nil {
 		t.Skip("OpenSSL unavailable")
@@ -164,8 +164,8 @@ func TestOpenSSLGREASERefusal(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer ln.Close()
-	outcomes := make(chan tunnelRefusal, 1)
-	proxy, authority := wholeHostProxy(t, "origin.test", ln.Addr().String(), func(f tunnelRefusal) { outcomes <- f })
+	outcomes := make(chan tunnelBlock, 1)
+	proxy, authority := wholeHostProxy(t, "origin.test", ln.Addr().String(), func(f tunnelBlock) { outcomes <- f })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "s_client", "-proxy", proxy.Listener.Addr().String(), "-connect", authority, "-servername", "origin.test", "-ech_grease")
@@ -174,7 +174,7 @@ func TestOpenSSLGREASERefusal(t *testing.T) {
 	case outcome := <-outcomes:
 		require.Equal(t, "tunnel_encrypted_client_hello", outcome.Code)
 	case <-ctx.Done():
-		t.Fatal("missing ECH refusal")
+		t.Fatal("missing ECH block")
 	}
 	up, err := ln.Accept()
 	require.NoError(t, err)

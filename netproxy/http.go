@@ -39,9 +39,9 @@ type inspectedRoute struct {
 }
 
 type inspectionProxy struct {
-	ca              *inspectionCA
-	routes          map[string]*inspectedRoute
-	onTunnelRefusal func(tunnelRefusal)
+	ca            *inspectionCA
+	routes        map[string]*inspectedRoute
+	onTunnelBlock func(tunnelBlock)
 }
 
 func newInspectionProxy(origins []inspectionOrigin, ca *inspectionCA, roots *x509.CertPool, cfg upstreamConfig) (*inspectionProxy, error) {
@@ -182,7 +182,7 @@ func (p *inspectionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if route.inspect {
 			route.serveTLS(w, r, p.ca)
 		} else {
-			route.serveTunnel(w, r, p.onTunnelRefusal)
+			route.serveTunnel(w, r, p.onTunnelBlock)
 		}
 		return
 	}
@@ -215,7 +215,7 @@ func (route *inspectedRoute) serveInner(w http.ResponseWriter, r *http.Request) 
 
 func (route *inspectedRoute) forward(w http.ResponseWriter, r *http.Request, scheme string) {
 	if route.inspect && !route.policy.allows(r.URL) {
-		http.Error(w, "request refused by policy", http.StatusForbidden)
+		http.Error(w, "request blocked by policy", http.StatusForbidden)
 		return
 	}
 	proxy := httputil.ReverseProxy{

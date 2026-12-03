@@ -16,7 +16,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 ## netproxy
 
 - [x] Inner `Host`/`:authority` and absolute-form URL host mismatches are
-  rejected; cleartext after an inspected `CONNECT` is rejected.
+  blocked; cleartext after an inspected `CONNECT` is blocked.
   - `TestInspectedConnectionServesOnlyItsAuthority`, `TestInnerAbsoluteFormTargets`, `TestInspectedConnectionRequiresTLS`.
 - [ ] Credentials are never sent upstream over `http`, cleartext inside
   `CONNECT`, or a port other than the binding's.
@@ -25,7 +25,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   changes in between.
   - `TestReconnectRechecksTheWholeAnswer`, `TestCheckedAddressesRemainPinned`.
 - [ ] Allows and credential paths require every path interpretation in scope;
-  `..%2F` traversal is rejected; scoped npm names still pass under `/**`.
+  `..%2F` traversal is blocked; scoped npm names still pass under `/**`.
   - Partly: allows under both interpretations, the `..%2F` traversal, a scoped npm name (`TestAuthorizationUsesUpstreamPath`). Missing: credential paths.
 - [ ] Flow records in the ring buffers and on `/events` contain no query values,
   placeholders, or secret values, including for blocked requests.
@@ -63,11 +63,11 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   sections of the snapshot.
 - [ ] Policy changes and open connections: a deny, or the first request rule
   for a host, added at runtime closes the open tunnels it covers, and the
-  reconnect is refused or inspected; a deny on a name also closes a tunnel
+  reconnect is blocked or inspected; a deny on a name also closes a tunnel
   to an alias of it, from the chain kept at the dial; a tunnel to another
   host stays open; an inspected connection applies a new path deny to its
   next request without being closed; a new allow closes nothing. After a
-  deny on a name, a request to an alias of it is refused even though an
+  deny on a name, a request to an alias of it is blocked even though an
   upstream connection to that server was still pooled.
 - [ ] `when` ambiguity: a repeated query parameter or header that a condition
   references, a query string that doesn't parse cleanly, and a JSON body
@@ -81,10 +81,10 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   returns, all of them have ended, no goroutine of the instance is left,
   and a new instance can serve on the same address at once.
 - [x] Resolver: `netproxy` runs with a resolver the caller supplies; a resolver
-  error refuses the dial. A name from `extra-hosts` is reached through the
+  error blocks the dial. A name from `extra-hosts` is reached through the
   static table without a DNS query, and its address still passes the CIDR
   check. `host.vibepit` works with the gateway given as an address.
-  - `TestLookupFailureRefusesConnect`, `TestDialSourcesAndCIDRs`, `TestStaticAddressSubjectToDefaultCIDRs`.
+  - `TestLookupFailureBlocksConnect`, `TestDialSourcesAndCIDRs`, `TestStaticAddressSubjectToDefaultCIDRs`.
 - [ ] Generic protocol: every kind's flows, holds, and target rows go through
   the same event types, and decisions on allowable targets through
   `/decisions`; a client built without knowledge of `host-port` can still
@@ -93,7 +93,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   request's record appears when the response status arrives, before a long
   body ends; `/decisions` refuses an `http-request` target for allow, deny,
   and reject, and the rules endpoint allows the same request by method and
-  path. A tunnel whose dial is refused has one `http-connect` record, the
+  path. A tunnel whose dial is blocked has one `http-connect` record, the
   block; later events on a connection name it as `parent` and don't count
   as connections in the target row.
 - [ ] Placeholder scope: the service's header with the placeholder is stripped
@@ -104,39 +104,39 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   closed with nothing sent upstream and a flow record naming both hosts; a
   matching name passes, also when the ClientHello arrives in the same write
   as `CONNECT` or split across several records; a ClientHello without a
-  server name, with two names, or with the extension twice is refused; a
+  server name, with two names, or with the extension twice is blocked; a
   tunnel whose first record is an alert, a ChangeCipherSpec, or application
-  data is refused, including a warning alert followed by a ClientHello that
+  data is blocked, including a warning alert followed by a ClientHello that
   names another host, and so is an SSLv2-format hello; after a
-  HelloRetryRequest a second ClientHello that names another host is refused
+  HelloRetryRequest a second ClientHello that names another host is blocked
   and one that keeps the name passes, also with a ChangeCipherSpec or early
   data before it; IP-literal and `host-port` targets are not checked;
   cleartext HTTP in a tunnel passes (Node's `fetch` to an `extra-hosts`
   name works); a tunnel whose first bytes are another protocol (SSH), and
   one where the server speaks first, work as today; a TLS start that can't
-  be read within the limits is refused. These cases run against OpenSSL,
+  be read within the limits is blocked. These cases run against OpenSSL,
   Go, and Node servers, not only against the proxy's own parser, and the
   reading of the handshake is fuzzed.
-  - Partly: every case above is tested on the wire (`tunnel_wire_test.go`, `tunnel_test.go`), the read deadlines on a fake clock, and a mismatch, a missing name, ECH, GREASE, and a changed name after a retry against OpenSSL and Node (`tunnel_interop_test.go`), with a fuzz target. Missing: the flow record, which needs flow records to exist; today the outcome is a `tunnelRefusal` naming both hosts.
+  - Partly: every case above is tested on the wire (`tunnel_wire_test.go`, `tunnel_test.go`), the read deadlines on a fake clock, and a mismatch, a missing name, ECH, GREASE, and a changed name after a retry against OpenSSL and Node (`tunnel_interop_test.go`), with a fuzz target. Missing: the flow record, which needs flow records to exist; today the outcome is a `tunnelBlock` naming both hosts.
 - [x] Alias check for request-level denies: a tunnel to an allowed name that
-  aliases a name with a path deny is refused, with a reason that names it;
+  aliases a name with a path deny is blocked, with a reason that names it;
   the same name with a request rule of its own is inspected and reachable;
-  an inspected connection is not refused for its chain; an ordinary request
+  an inspected connection is not blocked for its chain; an ordinary request
   whose `Host` header names another host goes upstream under the URL's
   host.
   - `TestAliasRulesAtEachEntryPoint`, `TestPlainRequestGoesUpstreamUnderItsURLHost`.
-- [ ] Dial refusals: a tunnel to a name that resolves into a blocked range gets
+- [ ] Dial blocks: a tunnel to a name that resolves into a blocked range gets
   a 403 on `CONNECT` and a blocked `http-connect` record; the same name
   inside an inspected connection, or as an ordinary request, gets a 403 on
   the request and a blocked `http-request` record with its parent; an
   unreachable upstream is a 502, not a block.
-  - Partly: a 403 on `CONNECT` for a blocked range (`TestBlockedAddressRefusesConnect`) and on the request, ordinary and inspected (`TestReconnectRechecksTheWholeAnswer`); a bad upstream certificate is a 502 (`TestInspectionBoundaries`). Missing: flow records.
+  - Partly: a 403 on `CONNECT` for a blocked range (`TestConnectToBlockedAddressIsBlocked`) and on the request, ordinary and inspected (`TestReconnectRechecksTheWholeAnswer`); a bad upstream certificate is a 502 (`TestInspectionBoundaries`). Missing: flow records.
 - [ ] A flow record's `rule` resolves to a rule in the snapshot that carries the
   origin the embedder set.
 - [ ] Every item in "Behaviour carried over from `proxy/`" (below) has a
   ported test.
 - [ ] An ordinary `http://` request produces an `http-connect` and an
-  `http-request` (`mode: plain`) record; a path refusal on it is a refused
+  `http-request` (`mode: plain`) record; a path block on it is a blocked
   `http-request` the monitor can act on.
 - [ ] A subscription with `tail=N` receives a completed request from before it
   opened, and a request arriving while it opens exactly once.
@@ -160,9 +160,9 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   - `TestWholeHostTLSIsEndToEnd`.
 - [ ] Deny wins over every allow, including preset and secret rules.
   - Partly: host and path denies (`TestConnectAdmission`, `TestRequestAuthorization`). Missing: preset and secret rules.
-- [x] Path normalization rejections; case rules for allows vs denies; a single
+- [x] Path normalization blocks; case rules for allows vs denies; a single
   trailing slash is ignored on pattern and path for allows and denies, and
-  `//` is still rejected.
+  `//` is still blocked.
   - `TestAuthorizationUsesUpstreamPath`.
 - [ ] Body cap and `when` error behavior for allows vs denies.
 - [ ] Scanners run before secret injection and see the agent's original
@@ -213,7 +213,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 Tested in the root module.
 
 - [ ] Project trust: a project whose config is not approved doesn't start (`run`
-  asks, `up` refuses), with or without credential grants; a hand edit of
+  asks, `up` refuses), with or without grants; a hand edit of
   the project config asks again, and a change to comments or order doesn't;
   a save made through vibepit (setup, CLI, monitor, prompt) keeps the
   approval when the file was approved before it and doesn't when it wasn't;
@@ -229,7 +229,7 @@ Tested in the root module.
 - [ ] Saves: two simultaneous saves (CLI and monitor) both end up in the
   session's proxy config; a failing append reports the partial save; a
   restart enforces a saved rule and drops an unsaved one; a project config
-  edited by hand mid-session (for example a new credential grant) is not
+  edited by hand mid-session (for example a new grant) is not
   loaded by a save or by a proxy restart.
 - [ ] Every host in `github-read` and `github-write` is inspected; none is
   left as a whole-host entry, also when `default` is active next to them
@@ -243,7 +243,7 @@ Tested in the root module.
   while the container ran; the file survives a reboot.
 - [ ] Older-format configs produce identical decisions, apart from the
   announced breaks (section 12).
-- [ ] `github-write` REST rules refuse ref deletion, ref creation outside
+- [ ] `github-write` REST rules block ref deletion, ref creation outside
   `refs/heads/`, forced ref updates, and tag and release endpoints.
 - [ ] Every sandbox CA variable of section 1 points at the bundle, and the
   troubleshooting file is mounted read-only, outside the home volume, in
@@ -267,7 +267,7 @@ These need `netproxy` and vibepit's side together.
   placeholder sent anywhere else is still blocked; no flow record contains
   a placeholder. In `run` mode the attached CLI pushes the values again
   after the restart, and injection works without `secret refresh`.
-- [ ] Paths with pattern syntax: a refused request whose decoded path contains
+- [ ] Paths with pattern syntax: a blocked request whose decoded path contains
   `*`, `{`, or `}` (sent literally or as `%2A`, `%7B`, `%7D`), or an encoded
   separator, offers no path action in the monitor and is left out of
   drafted rules; "allow exact path" on `/a%20b` saves `/a b` and that rule
@@ -306,8 +306,8 @@ goproxy's fixes over the years are the checklist for what the new code owns. Eac
   server on the inspected connection nobody sends `100 Continue` and the
   client waits forever; after a final response it must not be sent, and the
   connection must be closed rather than left waiting for a body that never
-  comes. `http.Server` does all three; a request refused before its body is
-  read gets its 403 without `100 Continue`. Test an allowed upload, a refused
+  comes. `http.Server` does all three; a request blocked before its body is
+  read gets its 403 without `100 Continue`. Test an allowed upload, a blocked
   one, and a body-dependent `when` rule.
 - [ ] **WebSocket upgrades** (v1.7.0 #637 rewrite; v1.9.2 #805 early first frame;
   v1.2.2 #606 default port; v1.2 #505 scheme): `ReverseProxy` handles HTTP/1.1
@@ -321,7 +321,7 @@ goproxy's fixes over the years are the checklist for what the new code owns. Eac
   leaking into the response; v1.7.1 #651 ALPN; tests for concurrent streams,
   h2c, coalescing): test HTTP/1.1 client with HTTP/2 upstream and the
   reverse, concurrent streams on one connection, and that the client sees its
-  own protocol version. h2c and coalescing are refused (above). `CONNECT` sent
+  own protocol version. h2c and coalescing are blocked (above). `CONNECT` sent
   to the proxy over HTTP/2 is out of scope: the sandbox talks HTTP/1.1 to the
   proxy.
   - Partly: an HTTP/2 client with an HTTP/1.1 upstream sees its own protocol version (`TestRequestAuthorization`). Missing: an HTTP/2 upstream, concurrent streams.
@@ -390,7 +390,7 @@ vibepit's own proxy is the checklist for policy, holds, and DNS. Its fixes are e
   and default to the scheme's, and IPv4-mapped IPv6 literals are unmapped.
   Every check, hold, flow record, and the dial use that one form, so no
   spelling gets around a deny. A target no dial could use (bad port, empty
-  host, stray colon) is refused before any check or hold.
+  host, stray colon) is blocked before any check or hold.
 - [ ] **Deny wins, also in a race** (`TestEnforcedDenyFiltering`,
   `TestAllowAndDenySerialize`, `TestDeniedBetweenFilterAndHoldAdmission`,
   `TestDeniedConcurrentAllowRelease`,
@@ -438,7 +438,7 @@ vibepit's own proxy is the checklist for policy, holds, and DNS. Its fixes are e
   rules and for IP literals. In `netproxy` the chain comes with the dial's
   own lookup (section 1), so there is nothing left to skip, and that test
   becomes "an IP literal needs no lookup".
-  - Partly: `TestLookupFailureRefusesConnect`, `TestLookupTimeoutIsARefusal`, `TestDNSResolutionFailures`, `TestAliasRulesAtEachEntryPoint`; an IP literal needs no lookup (`TestDialSourcesAndCIDRs`). Missing: the DNS server side, and "not logged" for an abandoned lookup, which needs flow records.
+  - Partly: `TestLookupFailureBlocksConnect`, `TestLookupTimeoutIsABlock`, `TestDNSResolutionFailures`, `TestAliasRulesAtEachEntryPoint`; an IP literal needs no lookup (`TestDialSourcesAndCIDRs`). Missing: the DNS server side, and "not logged" for an abandoned lookup, which needs flow records.
 - [ ] **DNS** (`TestDNSRefusesMultipleQuestions`, `TestDNSHostVibepit`,
   `TestDNSServerBlockedIPCode`): a message with more than one question is
   refused, since only the first would be checked; `host.vibepit` answers an

@@ -218,7 +218,7 @@ func TestClientDisconnectEndsUpstreamRequest(t *testing.T) {
 	}
 }
 
-func TestBlockedAddressRefusesConnect(t *testing.T) {
+func TestConnectToBlockedAddressIsBlocked(t *testing.T) {
 	cfg := upstreamConfig{resolver: resolveFunc(func(context.Context, string) (Resolution, error) {
 		return Resolution{Addresses: []netip.Addr{netip.MustParseAddr("10.0.0.8")}}, nil
 	})}

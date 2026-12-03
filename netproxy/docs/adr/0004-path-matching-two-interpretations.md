@@ -1,13 +1,13 @@
-# Match paths under two interpretations, and reject instead of normalizing
+# Match paths under two interpretations, and block instead of normalizing
 
-When a decision depends on a path pattern, the proxy computes two readings of the request path: one with `%2F` and `%5C` kept inside their segment, one with them decoded as separators. An upstream router may use either. An allow, and a credential's inject paths, match only if **every** reading is in scope. A deny matches if **any** reading matches. A path with `.` or `..` segments, `//`, or NUL in either reading is rejected, not rewritten, and the original bytes are forwarded so signed URLs keep working.
+When a decision depends on a path pattern, the proxy computes two readings of the request path: one with `%2F` and `%5C` kept inside their segment, one with them decoded as separators. An upstream router may use either. An allow, and a credential's inject paths, match only if **every** reading is in scope. A deny matches if **any** reading matches. A path with `.` or `..` segments, `//`, or NUL in either reading is blocked, not rewritten, and the original bytes are forwarded so signed URLs keep working.
 
 Allows match case-sensitively and denies case-insensitively, for the same reason: when unsure how the upstream reads a path, an allow must not widen and a deny must not narrow.
 
 ## Considered options
 
 - **Normalize the path, then match.** The proxy would have to guess the upstream's router, and a wrong guess lets `/repos/acme/api/..%2F..%2Fother` match an allow on `/repos/acme/api/**` and reach another repository with a credential.
-- **Reject every encoded separator.** Breaks scoped npm packages (`/@scope%2fname`) and GitLab-style `group%2Fproject` paths.
+- **Block every encoded separator.** Breaks scoped npm packages (`/@scope%2fname`) and GitLab-style `group%2Fproject` paths.
 
 ## Consequences
 

@@ -124,7 +124,7 @@ func TestRequestAuthorization(t *testing.T) {
 
 func TestInspectionBoundaries(t *testing.T) {
 	ca, roots := testInspectionCA(t)
-	// Even a matching certificate issued by the session CA is untrusted upstream.
+	// Even a matching certificate issued by the inspection CA is untrusted upstream.
 	upstreamCert, err := ca.certificate("origin.test")
 	require.NoError(t, err)
 	var calls atomic.Int32

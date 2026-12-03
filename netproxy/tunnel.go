@@ -13,13 +13,13 @@ import (
 )
 
 // The flow stream can consume this outcome without retaining handshake bytes.
-type tunnelRefusal struct {
+type tunnelBlock struct {
 	Authority  string
 	ServerName string
 	Code       string
 }
 
-func (route *inspectedRoute) serveTunnel(w http.ResponseWriter, r *http.Request, report func(tunnelRefusal)) {
+func (route *inspectedRoute) serveTunnel(w http.ResponseWriter, r *http.Request, report func(tunnelBlock)) {
 	up, err := route.dialTunnel(r.Context())
 	if err != nil {
 		writeUpstreamError(w, r, err)
@@ -38,9 +38,9 @@ func (route *inspectedRoute) serveTunnel(w http.ResponseWriter, r *http.Request,
 	}
 	h := tunnelHandshake{client: client, up: up, host: route.tunnelName, replies: make(chan helloReply, 2)}
 	relayTunnel(client, up, h.fromClient, h.fromServer)
-	if h.refusal.Code != "" && report != nil {
-		h.refusal.Authority = route.authority
-		report(h.refusal)
+	if h.blocked.Code != "" && report != nil {
+		h.blocked.Authority = route.authority
+		report(h.blocked)
 	}
 }
 
@@ -57,7 +57,7 @@ type tunnelHandshake struct {
 	host       string
 	armed      atomic.Bool
 	replies    chan helloReply
-	refusal    tunnelRefusal // Read only after the client direction returns.
+	blocked    tunnelBlock // Read only after the client direction returns.
 }
 
 // Each handshake reader owns its direction until it switches to raw relay.
@@ -84,7 +84,7 @@ func relayBytes(dst io.Writer, src io.Reader) error {
 	return err
 }
 
-func (h *tunnelHandshake) refuse(name string, err error) error {
+func (h *tunnelHandshake) block(name string, err error) error {
 	code := "tunnel_invalid_handshake"
 	switch {
 	case errors.Is(err, errECH):
@@ -92,7 +92,7 @@ func (h *tunnelHandshake) refuse(name string, err error) error {
 	case errors.Is(err, errServerName):
 		code = "tunnel_server_name"
 	}
-	h.refusal = tunnelRefusal{ServerName: name, Code: code}
+	h.blocked = tunnelBlock{ServerName: name, Code: code}
 	return errHandshake // A truncated hello must close both directions, even on clean EOF.
 }
 
@@ -108,7 +108,7 @@ func (h *tunnelHandshake) fromClient() error {
 	switch b := first[0]; {
 	case b == handshakeRecord:
 	case b >= 20 && b <= 25:
-		return h.refuse("", errHandshake)
+		return h.block("", errHandshake)
 	default:
 		// Legacy SSL records use a two- or three-byte length header. Its
 		// first byte alone also occurs in unrelated binary protocols.
@@ -118,7 +118,7 @@ func (h *tunnelHandshake) fromClient() error {
 			}
 			legacy, err := legacyHelloPrefix(r, b)
 			if err != nil || legacy {
-				return h.refuse("", errHandshake)
+				return h.block("", errHandshake)
 			}
 			if err := h.client.SetReadDeadline(time.Time{}); err != nil {
 				return err
@@ -138,11 +138,11 @@ func (h *tunnelHandshake) fromClient() error {
 	for retry := false; ; retry = true {
 		hello, err := readHelloFlight(r, clientHello, retry, io.Discard)
 		if err != nil {
-			return h.refuse("", err)
+			return h.block("", err)
 		}
 		name, err := checkClientHello(hello.body, h.host)
 		if err != nil {
-			return h.refuse(name, err)
+			return h.block(name, err)
 		}
 		h.armed.Store(true)
 		if _, err = h.up.Write(hello.wire); err != nil {
@@ -163,10 +163,10 @@ func (h *tunnelHandshake) fromClient() error {
 			return relayBytes(h.up, r)
 		case retryHello:
 			if retry {
-				return h.refuse("", errHandshake)
+				return h.block("", errHandshake)
 			}
 		default:
-			return h.refuse("", errHandshake)
+			return h.block("", errHandshake)
 		}
 	}
 }

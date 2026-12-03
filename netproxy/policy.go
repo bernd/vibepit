@@ -35,7 +35,7 @@ type requestPolicy []compiledRule
 func (r compiledRule) isRequestRule() bool { return r.paths != nil || r.when != nil }
 
 // Alias policy uses the strongest deny on the authority. Request rules only
-// constrain a blind tunnel, where the proxy cannot check the inner authority.
+// constrain a tunneled connection, where the proxy cannot check the inner authority.
 func (p requestPolicy) aliasDeny() aliasDeny {
 	result := noAliasDeny
 	for _, r := range p {

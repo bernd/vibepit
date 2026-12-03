@@ -114,36 +114,36 @@ func testServerHello(t *testing.T, retry bool) []byte {
 
 // rawTunnel opens a name-checked tunnel to a listener the test reads directly,
 // so it sees exactly which client bytes the proxy let through.
-func rawTunnel(t *testing.T) (client, upstream net.Conn, refusals chan tunnelRefusal, authority string) {
+func rawTunnel(t *testing.T) (client, upstream net.Conn, blocks chan tunnelBlock, authority string) {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { ln.Close() })
-	refusals = make(chan tunnelRefusal, 1)
-	proxy, authority := wholeHostProxy(t, "origin.test", ln.Addr().String(), func(f tunnelRefusal) { refusals <- f })
+	blocks = make(chan tunnelBlock, 1)
+	proxy, authority := wholeHostProxy(t, "origin.test", ln.Addr().String(), func(f tunnelBlock) { blocks <- f })
 	client = openTunnel(t, proxy, authority)
 	upstream, err = ln.Accept()
 	require.NoError(t, err)
 	t.Cleanup(func() { upstream.Close() })
 	require.NoError(t, upstream.SetDeadline(time.Now().Add(5*time.Second)))
-	return client, upstream, refusals, authority
+	return client, upstream, blocks, authority
 }
 
-func requireRefusal(t *testing.T, refusals chan tunnelRefusal, want tunnelRefusal) {
+func requireBlock(t *testing.T, blocks chan tunnelBlock, want tunnelBlock) {
 	t.Helper()
 	select {
-	case got := <-refusals:
+	case got := <-blocks:
 		require.Equal(t, want, got)
 	case <-time.After(2 * time.Second):
-		t.Fatal("missing tunnel refusal")
+		t.Fatal("missing tunnel block")
 	}
 }
 
-func requireNoRefusal(t *testing.T, refusals chan tunnelRefusal) {
+func requireNoBlock(t *testing.T, blocks chan tunnelBlock) {
 	t.Helper()
 	select {
-	case got := <-refusals:
-		t.Fatalf("unexpected tunnel refusal: %+v", got)
+	case got := <-blocks:
+		t.Fatalf("unexpected tunnel block: %+v", got)
 	default:
 	}
 }
@@ -156,7 +156,7 @@ func readExactly(t *testing.T, r io.Reader, want []byte) {
 	require.Equal(t, want, got)
 }
 
-func TestTunnelRefusesFirstFlightOnTheWire(t *testing.T) {
+func TestTunnelBlocksFirstFlightOnTheWire(t *testing.T) {
 	origin := testHello{names: []string{"origin.test"}}
 	other := testHello{names: []string{"other.test"}}
 	oversized := []byte{clientHello, 0x01, 0x00, 0x00} // Declares 64 KiB of body.
@@ -180,10 +180,10 @@ func TestTunnelRefusesFirstFlightOnTheWire(t *testing.T) {
 		{"hello over the wire budget", tlsRecord(handshakeRecord, oversized), "tunnel_invalid_handshake", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, upstream, refusals, authority := rawTunnel(t)
+			client, upstream, blocks, authority := rawTunnel(t)
 			_, err := client.Write(tc.wire)
 			require.NoError(t, err)
-			requireRefusal(t, refusals, tunnelRefusal{Authority: authority, ServerName: tc.serverName, Code: tc.code})
+			requireBlock(t, blocks, tunnelBlock{Authority: authority, ServerName: tc.serverName, Code: tc.code})
 			forwarded, err := io.ReadAll(upstream)
 			require.NoError(t, err)
 			require.Empty(t, forwarded)
@@ -201,7 +201,7 @@ func TestTunnelForwardsFragmentedHelloUnchanged(t *testing.T) {
 	for _, part := range [][]byte{message[:2], message[2:40], message[40:]} {
 		wire = append(wire, tlsRecord(handshakeRecord, part)...)
 	}
-	client, upstream, refusals, _ := rawTunnel(t)
+	client, upstream, blocks, _ := rawTunnel(t)
 	_, err := client.Write(wire)
 	require.NoError(t, err)
 	readExactly(t, upstream, wire)
@@ -215,7 +215,7 @@ func TestTunnelForwardsFragmentedHelloUnchanged(t *testing.T) {
 		require.NoError(t, err)
 		readExactly(t, hop.to, []byte("after the handshake"))
 	}
-	requireNoRefusal(t, refusals)
+	requireNoBlock(t, blocks)
 }
 
 func TestTunnelChecksHelloAfterRetry(t *testing.T) {
@@ -225,8 +225,8 @@ func TestTunnelChecksHelloAfterRetry(t *testing.T) {
 	earlyData := tlsRecord(applicationData, []byte{1, 2, 3})
 
 	// start runs the tunnel up to the point where the client has the retry.
-	start := func(t *testing.T) (client, upstream net.Conn, refusals chan tunnelRefusal, authority string) {
-		client, upstream, refusals, authority = rawTunnel(t)
+	start := func(t *testing.T) (client, upstream net.Conn, blocks chan tunnelBlock, authority string) {
+		client, upstream, blocks, authority = rawTunnel(t)
 		_, err := client.Write(first)
 		require.NoError(t, err)
 		readExactly(t, upstream, first)
@@ -248,10 +248,10 @@ func TestTunnelChecksHelloAfterRetry(t *testing.T) {
 		{"ECH", testHello{names: []string{"origin.test"}, ech: true}, "tunnel_encrypted_client_hello", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, upstream, refusals, authority := start(t)
+			client, upstream, blocks, authority := start(t)
 			_, err := client.Write(append(ccs, tc.second.record(t)...))
 			require.NoError(t, err)
-			requireRefusal(t, refusals, tunnelRefusal{Authority: authority, ServerName: tc.serverName, Code: tc.code})
+			requireBlock(t, blocks, tunnelBlock{Authority: authority, ServerName: tc.serverName, Code: tc.code})
 			// The compatibility record is held with the hello it precedes.
 			forwarded, err := io.ReadAll(upstream)
 			require.NoError(t, err)
@@ -262,7 +262,7 @@ func TestTunnelChecksHelloAfterRetry(t *testing.T) {
 	// Early data counts against the flight's budget, so a client that sent
 	// more than fits before a retry is blocked.
 	t.Run("early data over the wire budget", func(t *testing.T) {
-		client, upstream, refusals, authority := start(t)
+		client, upstream, blocks, authority := start(t)
 		go func() {
 			record := tlsRecord(applicationData, make([]byte, 16384))
 			for range maxHelloFlight/len(record) + 1 {
@@ -271,14 +271,14 @@ func TestTunnelChecksHelloAfterRetry(t *testing.T) {
 				}
 			}
 		}()
-		requireRefusal(t, refusals, tunnelRefusal{Authority: authority, Code: "tunnel_invalid_handshake"})
+		requireBlock(t, blocks, tunnelBlock{Authority: authority, Code: "tunnel_invalid_handshake"})
 		forwarded, err := io.ReadAll(upstream)
 		require.NoError(t, err)
 		require.Empty(t, forwarded)
 	})
 
 	t.Run("kept name after other records", func(t *testing.T) {
-		client, upstream, refusals, _ := start(t)
+		client, upstream, blocks, _ := start(t)
 		second := append(append(ccs, earlyData...), testHello{names: []string{"ORIGIN.test"}}.record(t)...)
 		_, err := client.Write(second)
 		require.NoError(t, err)
@@ -290,7 +290,7 @@ func TestTunnelChecksHelloAfterRetry(t *testing.T) {
 		_, err = io.WriteString(client, "after the handshake")
 		require.NoError(t, err)
 		readExactly(t, upstream, []byte("after the handshake"))
-		requireNoRefusal(t, refusals)
+		requireNoBlock(t, blocks)
 	})
 
 	t.Run("second retry", func(t *testing.T) {
@@ -314,8 +314,8 @@ func TestTunnelCarriesCleartextHTTP(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer up.Close()
-	refusals := make(chan tunnelRefusal, 1)
-	proxy, authority := wholeHostProxy(t, "origin.test", up.Listener.Addr().String(), func(f tunnelRefusal) { refusals <- f })
+	blocks := make(chan tunnelBlock, 1)
+	proxy, authority := wholeHostProxy(t, "origin.test", up.Listener.Addr().String(), func(f tunnelBlock) { blocks <- f })
 	conn := openTunnel(t, proxy, authority)
 	_, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: other.test\r\nConnection: close\r\n\r\n")
 	require.NoError(t, err)
@@ -324,7 +324,7 @@ func TestTunnelCarriesCleartextHTTP(t *testing.T) {
 	resp.Body.Close()
 	require.Equal(t, http.StatusNoContent, resp.StatusCode)
 	require.Equal(t, "other.test", resp.Header.Get("Received-Host"))
-	requireNoRefusal(t, refusals)
+	requireNoBlock(t, blocks)
 }
 
 func TestTunnelHandshakeDeadlines(t *testing.T) {
@@ -357,7 +357,7 @@ func TestTunnelHandshakeDeadlines(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 			<-done
-			require.Equal(t, "tunnel_invalid_handshake", h.refusal.Code)
+			require.Equal(t, "tunnel_invalid_handshake", h.blocked.Code)
 		})
 	}
 
@@ -382,7 +382,7 @@ func TestTunnelHandshakeDeadlines(t *testing.T) {
 			}
 			require.NoError(t, client.Close())
 			<-done
-			require.Empty(t, h.refusal.Code)
+			require.Empty(t, h.blocked.Code)
 		})
 	})
 }
