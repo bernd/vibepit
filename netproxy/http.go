@@ -21,7 +21,7 @@ type requestContextKey struct{}
 
 type inspectedRoute struct {
 	authority  authority
-	policy     requestPolicy
+	policy     *policy
 	transport  *http.Transport
 	dialTunnel func(context.Context) (net.Conn, error)
 	inspect    bool
@@ -39,37 +39,28 @@ func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cf
 	if err != nil {
 		return nil, err
 	}
-	// Rules for one host add up, whatever their order in the list.
-	var order []authority
-	grouped := make(map[authority][]rule)
-	for _, r := range rules {
-		key, err := parseAuthority(r.host, "")
-		if err != nil {
-			return nil, err
-		}
-		if _, seen := grouped[key]; !seen {
-			order = append(order, key)
-		}
-		grouped[key] = append(grouped[key], r)
+	pol, err := compilePolicy(rules, dialer.hostPorts)
+	if err != nil {
+		return nil, err
 	}
-	p := &inspectionProxy{ca: ca, routes: make(map[authority]*inspectedRoute, len(order))}
-	for _, key := range order {
+	p := &inspectionProxy{ca: ca, routes: make(map[authority]*inspectedRoute)}
+	for _, listed := range pol.rules() {
+		key := listed.authority
+		if _, done := p.routes[key]; done {
+			continue
+		}
 		hostPort := dialer.hostPorts[key]
-		policy, err := compileRules(grouped[key])
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", key, err)
+		if pol.alias(key, inspected).outcome == blocked {
+			dialer.aliasRules[key] = denyHostAlias
+		} else if pol.alias(key, tunneled).outcome == blocked {
+			dialer.aliasRules[key] = denyTunnelAlias
 		}
-		if deny := policy.aliasDeny(); deny != noAliasDeny {
-			dialer.aliasRules[key] = deny
-		}
-		inspect := policy.requiresInspection()
-		if hostPort && inspect {
-			return nil, fmt.Errorf("%s: host ports cannot have request rules", key)
-		}
-		if !policy.admitsHost() {
+		conn := pol.connection(key).outcome
+		if conn == blocked {
 			p.routes[key] = nil
 			continue
 		}
+		inspect := conn == inspected
 		if inspect && ca == nil {
 			return nil, fmt.Errorf("%s requires an inspection CA", key)
 		}
@@ -110,7 +101,7 @@ func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cf
 		}
 		p.routes[key] = &inspectedRoute{
 			authority:  key,
-			policy:     policy,
+			policy:     pol,
 			transport:  tr,
 			inspect:    inspect,
 			tunnelName: tunnelName,
@@ -189,7 +180,7 @@ func (route *inspectedRoute) serveInner(w http.ResponseWriter, r *http.Request) 
 }
 
 func (route *inspectedRoute) forward(w http.ResponseWriter, r *http.Request, scheme string) {
-	if route.inspect && !route.policy.allows(r.URL) {
+	if route.policy.request(route.authority, r.URL).outcome == blocked {
 		http.Error(w, "request blocked by policy", http.StatusForbidden)
 		return
 	}

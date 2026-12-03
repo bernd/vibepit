@@ -35,11 +35,10 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 		{"two trailing slashes", "/public//", []rule{{paths: []string{"/public"}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			policy, err := compileRules(tc.rules)
-			require.NoError(t, err)
+			p, origin := testPolicy(t, tc.rules...)
 			u, err := url.ParseRequestURI(tc.path)
 			require.NoError(t, err)
-			require.Equal(t, tc.want, policy.allows(u))
+			require.Equal(t, tc.want, p.request(origin, u).outcome == allowed)
 		})
 	}
 }
@@ -49,7 +48,117 @@ func TestInvalidPolicyFailsToLoad(t *testing.T) {
 		{when: "request.path"}, {when: "request.missing == 1"},
 		{paths: []string{"relative"}}, {paths: []string{"/a**b"}},
 	} {
-		_, err := compileRules([]rule{invalid})
+		invalid.host = "origin.test:443"
+		_, err := compilePolicy([]rule{invalid}, nil)
 		require.Error(t, err)
 	}
+	for _, host := range []string{"origin.test", "origin.test:0", "user@origin.test:443", "origin..test:443"} {
+		_, err := compilePolicy([]rule{{host: host}}, nil)
+		require.Error(t, err, host)
+	}
+}
+
+// testPolicy puts every rule on one origin.
+func testPolicy(t *testing.T, rules ...rule) (*policy, authority) {
+	t.Helper()
+	origin, err := parseAuthority("origin.test:443", "")
+	require.NoError(t, err)
+	for i := range rules {
+		rules[i].host = origin.String()
+	}
+	p, err := compilePolicy(rules, nil)
+	require.NoError(t, err)
+	return p, origin
+}
+
+func TestPolicyDecisions(t *testing.T) {
+	pathDeny := rule{deny: true, paths: []string{"/private"}}
+	for _, tc := range []struct {
+		name  string
+		rules []rule
+		// The connection decision, the request decision for /private, and
+		// the alias decisions on an inspected and on a tunneled connection.
+		conn, request, alias, tunnelAlias decision
+	}{
+		{"no rules", nil,
+			block(hostNotAllowed), block(hostNotAllowed), decision{outcome: allowed}, decision{outcome: allowed}},
+		{"host allow", []rule{{}},
+			decision{outcome: tunneled}, decision{outcome: allowed}, decision{outcome: allowed}, decision{outcome: allowed}},
+		{"path allow", []rule{{paths: []string{"/public"}}},
+			decision{outcome: inspected}, block(requestNotAllowed), decision{outcome: allowed}, decision{outcome: allowed}},
+		{"matching path allow", []rule{{paths: []string{"/private"}}},
+			decision{outcome: inspected}, decision{outcome: allowed}, decision{outcome: allowed}, decision{outcome: allowed}},
+		{"condition alone", []rule{{when: `request.path == "/private"`}},
+			decision{outcome: inspected}, decision{outcome: allowed}, decision{outcome: allowed}, decision{outcome: allowed}},
+		{"empty expansion admits nothing", []rule{{paths: []string{}}},
+			block(hostNotAllowed), block(hostNotAllowed), decision{outcome: allowed}, decision{outcome: allowed}},
+		{"host deny alone", []rule{{deny: true}},
+			block(hostDenied), block(hostDenied), block(hostDenied), block(hostDenied)},
+		{"host deny wins over allows", []rule{{}, {paths: []string{"/private"}}, {deny: true}},
+			block(hostDenied), block(hostDenied), block(hostDenied), block(hostDenied)},
+		{"path deny alone", []rule{pathDeny},
+			block(hostNotAllowed), block(hostNotAllowed), decision{outcome: allowed}, block(requestDenied)},
+		{"path deny on host allow", []rule{{}, pathDeny},
+			decision{outcome: inspected}, block(requestDenied), decision{outcome: allowed}, block(requestDenied)},
+		{"path deny wins over path allow", []rule{pathDeny, {paths: []string{"/**"}}},
+			decision{outcome: inspected}, block(requestDenied), decision{outcome: allowed}, block(requestDenied)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, origin := testPolicy(t, tc.rules...)
+			u, err := url.ParseRequestURI("/private")
+			require.NoError(t, err)
+			require.Equal(t, tc.conn, p.connection(origin), "connection")
+			require.Equal(t, tc.request, p.request(origin, u), "request")
+			require.Equal(t, tc.alias, p.alias(origin, inspected), "alias on an inspected connection")
+			require.Equal(t, tc.tunnelAlias, p.alias(origin, tunneled), "alias on a tunneled connection")
+		})
+	}
+}
+
+func TestPolicyMatchesHostAndPort(t *testing.T) {
+	p, err := compilePolicy([]rule{{host: "Origin.TEST.:443"}, {host: "origin.test:8443", deny: true}}, nil)
+	require.NoError(t, err)
+	for target, want := range map[string]decision{
+		"origin.test:443":  {outcome: tunneled},
+		"ORIGIN.test:443":  {outcome: tunneled},
+		"origin.test:8443": block(hostDenied),
+		"origin.test:80":   block(hostNotAllowed),
+		"other.test:443":   block(hostNotAllowed),
+	} {
+		a, err := parseAuthority(target, "")
+		require.NoError(t, err)
+		require.Equal(t, want, p.connection(a), target)
+	}
+}
+
+// A whole-host allow forwards requests as they came, so a path no pattern
+// could match is not a reason to block.
+func TestRequestWithoutRequestRulesSkipsPathChecks(t *testing.T) {
+	p, origin := testPolicy(t, rule{})
+	u, err := url.ParseRequestURI("/a//b/../c")
+	require.NoError(t, err)
+	require.Equal(t, decision{outcome: allowed}, p.request(origin, u))
+}
+
+func TestHostPortsCannotHaveRequestRules(t *testing.T) {
+	origin, err := parseAuthority("origin.test:443", "")
+	require.NoError(t, err)
+	hostPorts := map[authority]bool{origin: true}
+	_, err = compilePolicy([]rule{{host: "origin.test:443"}, {host: "origin.test:443", deny: true}}, hostPorts)
+	require.NoError(t, err)
+	for _, requestRule := range []rule{{paths: []string{"/public"}}, {when: `request.path == "/"`}, {deny: true, paths: []string{"/private"}}} {
+		requestRule.host = "origin.test:443"
+		_, err := compilePolicy([]rule{requestRule}, hostPorts)
+		require.ErrorContains(t, err, "host ports cannot have request rules")
+	}
+}
+
+func TestPolicyListsItsRules(t *testing.T) {
+	p, err := compilePolicy([]rule{{host: "B.test:443"}, {host: "a.test:443", deny: true}, {host: "b.test:443", paths: []string{"/x"}}}, nil)
+	require.NoError(t, err)
+	var got []string
+	for _, listed := range p.rules() {
+		got = append(got, listed.authority.String())
+	}
+	require.Equal(t, []string{"b.test:443", "a.test:443", "b.test:443"}, got)
 }
