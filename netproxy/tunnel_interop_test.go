@@ -124,6 +124,30 @@ func TestTunnelTLSInteroperability(t *testing.T) {
 					}
 				})
 			}
+			// The proxy must recognise this server's own retry, then bind
+			// the hello that follows it.
+			t.Run("changed name after retry", func(t *testing.T) {
+				conn := openTunnel(t, proxy, authority)
+				_, err := conn.Write(testHello{names: []string{"origin.test"}, tls13: true}.record(t))
+				require.NoError(t, err)
+				var header [5]byte
+				_, err = io.ReadFull(conn, header[:])
+				require.NoError(t, err)
+				require.EqualValues(t, handshakeRecord, header[0])
+				reply := make([]byte, int(header[3])<<8|int(header[4]))
+				_, err = io.ReadFull(conn, reply)
+				require.NoError(t, err)
+				require.EqualValues(t, serverHello, reply[0])
+				require.Equal(t, retryRandom[:], reply[6:38], "the peer must ask for a retry")
+				_, err = conn.Write(append(tlsRecord(changeCipherSpec, []byte{1}), testHello{names: []string{"other.test"}, tls13: true}.record(t)...))
+				require.NoError(t, err)
+				select {
+				case f := <-outcomes:
+					require.Equal(t, tunnelRefusal{Authority: authority, ServerName: "other.test", Code: "tunnel_server_name"}, f)
+				case <-time.After(time.Second):
+					t.Fatal("missing tunnel refusal")
+				}
+			})
 		})
 	}
 }

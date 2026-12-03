@@ -115,7 +115,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   be read within the limits is refused. These cases run against OpenSSL,
   Go, and Node servers, not only against the proxy's own parser, and the
   reading of the handshake is fuzzed.
-  - Partly: mismatch with nothing sent upstream, missing name, IP-literal and `host-port` targets, another protocol, server-first, hello in the same write as `CONNECT`, a retry that keeps the name, ECH and GREASE, against OpenSSL and Node, with a fuzz target (`tunnel_test.go`, `tunnel_hello_test.go`, `tunnel_interop_test.go`). Two names, a repeated extension, split records, and a non-hello first record are tested on the parser only, not on the wire. Missing: a second ClientHello that changes the name, an SSLv2-format hello, a warning alert followed by a ClientHello, cleartext HTTP in a tunnel, the read limits, the flow record.
+  - Partly: every case above is tested on the wire (`tunnel_wire_test.go`, `tunnel_test.go`), the read deadlines on a fake clock, and a mismatch, a missing name, ECH, GREASE, and a changed name after a retry against OpenSSL and Node (`tunnel_interop_test.go`), with a fuzz target. Missing: the flow record, which needs flow records to exist; today the outcome is a `tunnelRefusal` naming both hosts.
 - [ ] Alias check for request-level denies: a tunnel to an allowed name that
   aliases a name with a path deny is refused, with a reason that names it;
   the same name with a request rule of its own is inspected and reachable;

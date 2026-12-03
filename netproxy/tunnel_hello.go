@@ -32,6 +32,8 @@ var (
 
 // helloFlight retains the original records until the complete message has
 // passed policy. Servers can coalesce later handshake messages with ServerHello.
+// A client's flight includes the records it sent before a second hello; a
+// server's are written to dst as they arrive, since no hello may follow them.
 type helloFlight struct {
 	wire     []byte
 	body     []byte
@@ -67,6 +69,11 @@ func readHelloFlight(r *bufio.Reader, want byte, retry bool, dst io.Writer) (hel
 		if auxiliary || alert {
 			if kind == changeCipherSpec && (n != 1 || payload[0] != 1) {
 				return f, errHandshake
+			}
+			if want == clientHello {
+				// Held with the hello: nothing the client sends after a
+				// retry reaches the upstream unless the name check passes.
+				continue
 			}
 			if _, err := dst.Write(f.wire); err != nil {
 				return f, err

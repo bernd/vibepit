@@ -345,8 +345,13 @@ until the server has answered.
   also reads the server's first handshake message while relaying it. If it
   is a HelloRetryRequest, which its fixed random value shows, the client's
   next handshake record must be a ClientHello that passes the same check
-  before it is forwarded; records of other types the client sends before it
-  (a compatibility ChangeCipherSpec, early data) are relayed. After an
+  before it is forwarded. Records of other types the client sends before it
+  (a compatibility ChangeCipherSpec, early data) are legitimate, so they are
+  held and sent with that ClientHello once it passes: nothing the client
+  sends after a retry reaches the upstream otherwise, whatever a server
+  would have done with it. They count against the flight's 64 KiB budget
+  (below), so a client that sent more early data than that before a retry
+  is refused. After an
   ordinary ServerHello no further ClientHello can arrive in clear, and the
   proxy stops reading.
 - **Cleartext inside a tunnel is not checked.** A tunnel that carries plain

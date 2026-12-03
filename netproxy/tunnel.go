@@ -136,7 +136,7 @@ func (h *tunnelHandshake) fromClient() error {
 		return err
 	}
 	for retry := false; ; retry = true {
-		hello, err := readHelloFlight(r, clientHello, retry, h.up)
+		hello, err := readHelloFlight(r, clientHello, retry, io.Discard)
 		if err != nil {
 			return h.refuse("", err)
 		}
