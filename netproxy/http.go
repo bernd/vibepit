@@ -19,11 +19,13 @@ import (
 type requestContextKey struct{}
 
 type proxy struct {
-	ca            *inspectionCA
-	policy        *policy
-	dialer        *upstreamDialer
-	roots         *x509.CertPool
-	onTunnelBlock func(block)
+	ca     *inspectionCA
+	policy *policy
+	dialer *upstreamDialer
+	roots  *x509.CertPool
+	// onBlock is called once for every block, on the goroutine serving the
+	// flow. It must return promptly: the client waits for it.
+	onBlock func(block)
 
 	mu         sync.Mutex
 	transports map[authority]*http.Transport
@@ -120,30 +122,30 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, port := r.URL.Host, "80"
 	if isConnect {
 		if r.RequestURI != r.Host {
-			http.Error(w, "CONNECT requires authority form", http.StatusBadRequest)
+			p.refuse(w, &block{code: invalidTarget, reason: "CONNECT requires authority form"})
 			return
 		}
 		host, port = r.Host, "443"
 	} else if r.URL.Scheme != "http" || r.URL.User != nil {
-		http.Error(w, "expected an absolute http URL or CONNECT", http.StatusBadRequest)
+		p.refuse(w, &block{code: invalidTarget, reason: "expected an absolute http URL or CONNECT"})
 		return
 	}
 	a, err := parseAuthority(host, port)
 	if err != nil {
-		http.Error(w, "invalid proxy target", http.StatusBadRequest)
+		p.refuse(w, &block{code: invalidTarget, reason: "invalid proxy target"})
 		return
 	}
 	if !isConnect {
 		p.forward(w, r, a, "http")
 		return
 	}
-	switch p.policy.connection(a).outcome {
+	switch d := p.policy.connection(a); d.outcome {
 	case inspected:
 		p.serveTLS(w, r, a)
 	case tunneled:
 		p.serveTunnel(w, r, a)
 	default:
-		http.Error(w, "origin is not allowed", http.StatusForbidden)
+		p.refuse(w, &block{code: d.code, reason: "origin is not allowed", authority: a})
 	}
 }
 
@@ -151,22 +153,22 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *proxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) {
 	host, err := parseAuthority(r.Host, "443")
 	if err != nil || host != a || r.URL.User != nil {
-		http.Error(w, "request authority differs from CONNECT", http.StatusMisdirectedRequest)
+		p.refuse(w, &block{code: hostMismatch, reason: "request authority differs from CONNECT", authority: a})
 		return
 	}
 	if r.URL.IsAbs() {
 		target, err := parseAuthority(r.URL.Host, "443")
 		if err != nil || target != a || r.URL.Scheme != "https" {
-			http.Error(w, "invalid absolute target inside CONNECT", http.StatusMisdirectedRequest)
+			p.refuse(w, &block{code: hostMismatch, reason: "invalid absolute target inside CONNECT", authority: a})
 			return
 		}
 		// net/http prefers the absolute URL and discards the wire Host.
 		// In origin form the handler can verify the authority unambiguously.
-		http.Error(w, "use origin form inside CONNECT", http.StatusBadRequest)
+		p.refuse(w, &block{code: invalidTarget, reason: "use origin form inside CONNECT", authority: a})
 		return
 	}
 	if r.Method == http.MethodConnect || r.URL.Opaque != "" {
-		http.Error(w, "unsupported request inside CONNECT", http.StatusBadRequest)
+		p.refuse(w, &block{code: invalidTarget, reason: "unsupported request inside CONNECT", authority: a})
 		return
 	}
 	p.forward(w, r, a, "https")
@@ -180,12 +182,12 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, sch
 		if d.code == notAllowlisted || d.code == denied {
 			reason = "origin is not allowed"
 		}
-		http.Error(w, reason, http.StatusForbidden)
+		p.refuse(w, &block{code: d.code, reason: reason, authority: a})
 		return
 	}
 	rp := httputil.ReverseProxy{
 		Transport:    p.transport(a),
-		ErrorHandler: writeUpstreamError,
+		ErrorHandler: p.upstreamError,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), requestContextKey{}, pr.Out.Context()))
 			pr.Out.URL.Scheme = scheme
@@ -235,10 +237,10 @@ func (l *singleConnListener) Accept() (net.Conn, error) {
 func (l *singleConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
 func (l *singleConnListener) Close() error   { return l.conn.Close() }
 
-func acceptConnect(w http.ResponseWriter, r *http.Request) *bufferedConn {
+func (p *proxy) acceptConnect(w http.ResponseWriter, r *http.Request, a authority) *bufferedConn {
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		http.Error(w, "CONNECT requires HTTP/1", http.StatusBadRequest)
+		p.refuse(w, &block{code: invalidTarget, reason: "CONNECT requires HTTP/1", authority: a})
 		return nil
 	}
 
@@ -263,7 +265,7 @@ func (c *bufferedConn) CloseWrite() error {
 }
 
 func (p *proxy) serveTLS(w http.ResponseWriter, r *http.Request, a authority) {
-	buffered := acceptConnect(w, r)
+	buffered := p.acceptConnect(w, r, a)
 	if buffered == nil {
 		return
 	}

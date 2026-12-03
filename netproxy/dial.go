@@ -2,10 +2,8 @@ package netproxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
 	"slices"
 	"time"
@@ -90,15 +88,6 @@ func checkedPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, error) {
 		}
 	}
 	return out, nil
-}
-
-func writeUpstreamError(w http.ResponseWriter, _ *http.Request, err error) {
-	var blocked *block
-	if errors.As(err, &blocked) {
-		http.Error(w, blocked.reason, http.StatusForbidden)
-		return
-	}
-	http.Error(w, "upstream unavailable", http.StatusBadGateway)
 }
 
 type upstreamKind uint8

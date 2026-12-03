@@ -32,7 +32,7 @@ func wholeHostProxy(t *testing.T, host, addr string, report func(tunnelBlock)) (
 	}}, nil, nil)
 	require.NoError(t, err)
 	if report != nil {
-		proxy.onTunnelBlock = func(b block) {
+		proxy.onBlock = func(b block) {
 			report(tunnelBlock{Authority: b.authority.String(), ServerName: b.serverName, Code: string(b.code)})
 		}
 	}

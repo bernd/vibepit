@@ -15,16 +15,16 @@ import (
 func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
 	reach, err := p.dialer.upstream(a)
 	if err != nil {
-		writeUpstreamError(w, r, err)
+		p.upstreamError(w, r, err)
 		return
 	}
 	up, err := p.dialer.dial(r.Context(), reach, tunneled)
 	if err != nil {
-		writeUpstreamError(w, r, err)
+		p.upstreamError(w, r, err)
 		return
 	}
 	defer up.Close()
-	client := acceptConnect(w, r)
+	client := p.acceptConnect(w, r, a)
 	if client == nil {
 		return
 	}
@@ -36,9 +36,9 @@ func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority)
 	}
 	h := tunnelHandshake{client: client, up: up, host: a.host, replies: make(chan helloReply, 2)}
 	relayTunnel(client, up, h.fromClient, h.fromServer)
-	if h.blocked.code != "" && p.onTunnelBlock != nil {
+	if h.blocked.code != "" {
 		h.blocked.authority = a
-		p.onTunnelBlock(h.blocked)
+		p.refuse(nil, &h.blocked)
 	}
 }
 

@@ -1,5 +1,10 @@
 package netproxy
 
+import (
+	"errors"
+	"net/http"
+)
+
 type blockCode string
 
 const (
@@ -27,3 +32,34 @@ type block struct {
 }
 
 func (b *block) Error() string { return b.reason }
+
+func (b *block) status() int {
+	switch b.code {
+	case invalidTarget:
+		return http.StatusBadRequest
+	case hostMismatch:
+		return http.StatusMisdirectedRequest
+	}
+	return http.StatusForbidden
+}
+
+// refuse is the one place a block leaves the proxy: it is reported, then
+// answered. w is nil once the client has its 200 and only closing is left.
+func (p *proxy) refuse(w http.ResponseWriter, b *block) {
+	if p.onBlock != nil {
+		p.onBlock(*b)
+	}
+	if w != nil {
+		http.Error(w, b.reason, b.status())
+	}
+}
+
+// An upstream that fails is not a block: the proxy let the flow through.
+func (p *proxy) upstreamError(w http.ResponseWriter, _ *http.Request, err error) {
+	var blocked *block
+	if errors.As(err, &blocked) {
+		p.refuse(w, blocked)
+		return
+	}
+	http.Error(w, "upstream unavailable", http.StatusBadGateway)
+}
