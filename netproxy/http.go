@@ -39,6 +39,7 @@ func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cf
 	if err != nil {
 		return nil, err
 	}
+	dialer.alias = pol.alias
 	p := &inspectionProxy{ca: ca, policy: pol, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
 	checked := make(map[authority]bool)
 	for _, listed := range pol.rules() {
@@ -47,11 +48,6 @@ func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cf
 			continue
 		}
 		checked[a] = true
-		if pol.alias(a, inspected).outcome == blocked {
-			dialer.aliasRules[a] = denyHostAlias
-		} else if pol.alias(a, tunneled).outcome == blocked {
-			dialer.aliasRules[a] = denyTunnelAlias
-		}
 		if err := p.checkServable(a); err != nil {
 			return nil, err
 		}
@@ -106,7 +102,9 @@ func (p *inspectionProxy) transport(a authority) *http.Transport {
 				stop := context.AfterFunc(requestCtx, cancel)
 				defer stop()
 			}
-			return p.dialer.dial(ctx, a.host, a.port, hostPort, false)
+			// The proxy reads a plain request as it reads an inspected one,
+			// so both pin the authority and dial alike.
+			return p.dialer.dial(ctx, a.host, a.port, hostPort, inspected)
 		},
 		TLSClientConfig:     &tls.Config{RootCAs: p.roots},
 		ForceAttemptHTTP2:   true,

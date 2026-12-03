@@ -22,7 +22,7 @@ type tunnelBlock struct {
 
 func (p *inspectionProxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
 	hostPort := p.dialer.hostPorts[a]
-	up, err := p.dialer.dial(r.Context(), a.host, a.port, hostPort, true)
+	up, err := p.dialer.dial(r.Context(), a.host, a.port, hostPort, tunneled)
 	if err != nil {
 		writeUpstreamError(w, r, err)
 		return

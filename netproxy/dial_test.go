@@ -223,7 +223,7 @@ func TestDialSourcesAndCIDRs(t *testing.T) {
 		{"gateway.test", true, loop.String(), ""}, {"203.0.113.1", false, "203.0.113.1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := d.candidates(t.Context(), tc.name, "443", tc.hostPort, false)
+			got, err := d.candidates(t.Context(), tc.name, "443", tc.hostPort, inspected)
 			if tc.code != "" {
 				var block *dialBlock
 				require.ErrorAs(t, err, &block)
@@ -255,7 +255,7 @@ func TestCheckedAddressesRemainPinned(t *testing.T) {
 		return Resolution{Addresses: answer}, nil
 	})})
 	require.NoError(t, err)
-	got, err := d.candidates(t.Context(), "origin.test", "443", false, false)
+	got, err := d.candidates(t.Context(), "origin.test", "443", false, inspected)
 	require.NoError(t, err)
 	answer[0] = netip.MustParseAddr("10.0.0.1")
 	require.Equal(t, netip.MustParseAddr("192.0.2.10"), got[0])
@@ -323,7 +323,7 @@ func TestLookupTimeoutIsABlock(t *testing.T) {
 			return Resolution{}, ctx.Err()
 		})})
 		require.NoError(t, err)
-		_, err = d.dial(t.Context(), "origin.test", "443", false, false)
+		_, err = d.dial(t.Context(), "origin.test", "443", false, inspected)
 		var blocked *dialBlock
 		require.ErrorAs(t, err, &blocked)
 		require.Equal(t, "resolution_failed", blocked.code)

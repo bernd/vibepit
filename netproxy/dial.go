@@ -20,20 +20,13 @@ type upstreamConfig struct {
 }
 
 // The checked dialer is shared by ordinary requests, inspected requests and
-// tunnels. Its policy and static host table are immutable after construction.
+// tunnels. Its configuration is immutable after construction. alias asks the
+// policy in force at each dial, since a deny must also cover a reconnect.
 type upstreamDialer struct {
-	config     upstreamConfig
-	hostPorts  map[authority]bool
-	aliasRules map[authority]aliasDeny
+	config    upstreamConfig
+	hostPorts map[authority]bool
+	alias     func(authority, outcome) decision // nil when no policy applies
 }
-
-type aliasDeny uint8
-
-const (
-	noAliasDeny aliasDeny = iota
-	denyTunnelAlias
-	denyHostAlias
-)
 
 var defaultBlocked = []netip.Prefix{
 	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
@@ -83,7 +76,7 @@ func newUpstreamDialer(cfg upstreamConfig) (*upstreamDialer, error) {
 		}
 		hostPorts[a] = true
 	}
-	return &upstreamDialer{config: cfg, hostPorts: hostPorts, aliasRules: make(map[authority]aliasDeny)}, nil
+	return &upstreamDialer{config: cfg, hostPorts: hostPorts}, nil
 }
 
 func checkedPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, error) {
@@ -128,9 +121,10 @@ func (d *upstreamDialer) resolve(ctx context.Context, host string) (Resolution, 
 	return answer, err
 }
 
-func (d *upstreamDialer) candidates(ctx context.Context, host, port string, hostPort, tunnel bool) ([]netip.Addr, error) {
+// conn says whether the dial is for a tunneled or an inspected connection.
+func (d *upstreamDialer) candidates(ctx context.Context, host, port string, hostPort bool, conn outcome) ([]netip.Addr, error) {
 	if hostPort {
-		// Only an admitted host-port route selects the configured gateway.
+		// Only a host port selects the configured gateway.
 		// A static or DNS name with the same address still gets CIDR checks.
 		return []netip.Addr{d.config.gateway}, nil
 	}
@@ -150,12 +144,15 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 		if err != nil {
 			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
 		}
-		deny := d.aliasRules[key]
-		if deny == denyHostAlias {
-			return nil, &dialBlock{"denied", "alias of denied domain " + name}
+		if d.alias == nil {
+			continue
 		}
-		if tunnel && deny == denyTunnelAlias {
+		switch d.alias(key, conn).code {
+		case "":
+		case requestDenied:
 			return nil, &dialBlock{"denied", "alias of domain with request deny " + name + "; configure request inspection on " + host}
+		default:
+			return nil, &dialBlock{"denied", "alias of denied domain " + name}
 		}
 	}
 	// Keep an owned copy of the values checked, even if a resolver caches its answers.
@@ -174,10 +171,10 @@ func (d *upstreamDialer) candidates(ctx context.Context, host, port string, host
 	return checked, nil
 }
 
-func (d *upstreamDialer) dial(ctx context.Context, host, port string, hostPort, tunnel bool) (net.Conn, error) {
+func (d *upstreamDialer) dial(ctx context.Context, host, port string, hostPort bool, conn outcome) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	addresses, err := d.candidates(ctx, host, port, hostPort, tunnel)
+	addresses, err := d.candidates(ctx, host, port, hostPort, conn)
 	if err != nil {
 		return nil, err
 	}
