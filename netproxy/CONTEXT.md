@@ -1,0 +1,53 @@
+# netproxy
+
+A filtering egress proxy for an untrusted client. It decides which hosts the client may reach, which requests it may send to them, and which credentials those requests carry.
+
+## Language
+
+### Connections
+
+**Tunneled connection**:
+A connection whose bytes the proxy relays without reading the traffic inside it.
+_Avoid_: Passthrough, blind connection
+
+**Inspected connection**:
+A connection whose TLS the proxy ends itself, so it can read and decide each request inside.
+_Avoid_: MITM connection, terminated connection, intercepted connection
+
+**Inspection CA**:
+The certificate authority whose certificates the proxy presents to the client on inspected connections.
+_Avoid_: MITM CA, session CA, proxy CA
+
+### Decisions
+
+**Deny**:
+A rule that blocks what it matches and wins over every allow.
+_Avoid_: Blocklist entry
+
+**Reject**:
+A decision to block a target for the rest of the session without saving a rule.
+_Avoid_: Temporary deny, dismiss
+
+**Block**:
+The outcome of one flow that the proxy did not let through.
+_Avoid_: Refuse, refusal, drop
+
+### Secrets
+
+**Secret**:
+A named value the user configures that the client must never see.
+_Avoid_: Token, key
+
+**Credential**:
+A secret formatted as the header value a request carries upstream.
+_Avoid_: Token, auth header
+
+**Grant**:
+An allow rule that names a secret, letting matching requests carry its credential.
+_Avoid_: Credential grant, secret rule
+
+### Requests
+
+**Request scanner**:
+A check that looks at a request for signs of data leaving and can only alert or block, never allow.
+_Avoid_: Inspector, request inspector
