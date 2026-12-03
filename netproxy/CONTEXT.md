@@ -18,6 +18,12 @@ _Avoid_: MITM connection, terminated connection, intercepted connection
 The certificate authority whose certificates the proxy presents to the client on inspected connections.
 _Avoid_: MITM CA, session CA, proxy CA
 
+### Upstream
+
+**Static name**:
+A name whose address the embedder supplies, so it is never looked up in DNS.
+_Avoid_: Extra host, hosts entry
+
 ### Decisions
 
 **Policy**:
