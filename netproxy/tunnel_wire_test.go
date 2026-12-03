@@ -330,20 +330,16 @@ func TestTunnelCarriesCleartextHTTP(t *testing.T) {
 func TestTunnelHandshakeDeadlines(t *testing.T) {
 	// run relays between two in-memory connections, whose deadlines follow
 	// the fake clock, and returns the far ends.
-	run := func() (client, upstream net.Conn, h *tunnelHandshake, done chan struct{}) {
+	run := func() (client, upstream net.Conn, done chan *block) {
 		client, proxyClient := net.Pipe()
 		upstream, proxyUp := net.Pipe()
-		h = &tunnelHandshake{client: proxyClient, up: proxyUp, host: "origin.test", replies: make(chan helloReply, 2)}
-		done = make(chan struct{})
-		go func() {
-			defer close(done)
-			relayTunnel(proxyClient, proxyUp, h.fromClient, h.fromServer)
-		}()
+		done = make(chan *block, 1)
+		go func() { done <- relayChecked(proxyClient, proxyUp, "origin.test") }()
 		return
 	}
 	stalled := func(t *testing.T, sent []byte) {
 		synctest.Test(t, func(t *testing.T) {
-			client, upstream, h, done := run()
+			client, upstream, done := run()
 			defer client.Close()
 			defer upstream.Close()
 			_, err := client.Write(sent)
@@ -356,8 +352,9 @@ func TestTunnelHandshakeDeadlines(t *testing.T) {
 			default:
 			}
 			time.Sleep(time.Millisecond)
-			<-done
-			require.Equal(t, tunnelInvalidHandshake, h.blocked.code)
+			blocked := <-done
+			require.NotNil(t, blocked)
+			require.Equal(t, tunnelInvalidHandshake, blocked.code)
 		})
 	}
 
@@ -369,7 +366,7 @@ func TestTunnelHandshakeDeadlines(t *testing.T) {
 	})
 	t.Run("idle raw protocol has no timer", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			client, upstream, h, done := run()
+			client, upstream, done := run()
 			defer upstream.Close()
 			go client.Write([]byte("SSH-2.0-test\r\n"))
 			readExactly(t, upstream, []byte("SSH-2.0-test\r\n"))
@@ -381,8 +378,7 @@ func TestTunnelHandshakeDeadlines(t *testing.T) {
 			default:
 			}
 			require.NoError(t, client.Close())
-			<-done
-			require.Empty(t, h.blocked.code)
+			require.Nil(t, <-done)
 		})
 	})
 }

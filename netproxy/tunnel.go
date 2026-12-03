@@ -2,44 +2,30 @@ package netproxy
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"io"
 	"net"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
-	reach, err := p.dialer.upstream(a)
-	if err != nil {
-		p.upstreamError(w, r, err)
-		return
-	}
-	up, err := p.dialer.dial(r.Context(), reach, tunneled)
-	if err != nil {
-		p.upstreamError(w, r, err)
-		return
-	}
-	defer up.Close()
-	client := p.acceptConnect(w, r, a)
-	if client == nil {
-		return
-	}
-	stop := context.AfterFunc(r.Context(), func() { client.Close(); up.Close() })
-	defer stop()
-	if !reach.answersToName() {
-		relayTunnel(client, up, func() error { return relayBytes(up, client) }, func() error { return relayBytes(client, up) })
-		return
-	}
-	h := tunnelHandshake{client: client, up: up, host: a.host, replies: make(chan helloReply, 2)}
+// relayChecked relays a tunneled connection under the server-name check
+// and returns the block that ended it, if one did. It returns when both
+// directions are done, and closes both connections.
+func relayChecked(client, up net.Conn, host string) *block {
+	h := tunnelHandshake{client: client, up: up, host: host, replies: make(chan helloReply, 2)}
 	relayTunnel(client, up, h.fromClient, h.fromServer)
-	if h.blocked.code != "" {
-		h.blocked.authority = a
-		p.refuse(nil, &h.blocked)
+	if h.blocked.code == "" {
+		return nil
 	}
+	return &h.blocked
+}
+
+// relayUnchecked relays a tunneled connection whose upstream answers to no
+// name the proxy could check.
+func relayUnchecked(client, up net.Conn) {
+	relayTunnel(client, up, func() error { return relayBytes(up, client) }, func() error { return relayBytes(client, up) })
 }
 
 type helloReply uint8

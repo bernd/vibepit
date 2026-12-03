@@ -201,6 +201,34 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, sch
 	rp.ServeHTTP(w, r)
 }
 
+func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
+	reach, err := p.dialer.upstream(a)
+	if err != nil {
+		p.upstreamError(w, r, err)
+		return
+	}
+	up, err := p.dialer.dial(r.Context(), reach, tunneled)
+	if err != nil {
+		p.upstreamError(w, r, err)
+		return
+	}
+	defer up.Close()
+	client := p.acceptConnect(w, r, a)
+	if client == nil {
+		return
+	}
+	stop := context.AfterFunc(r.Context(), func() { client.Close(); up.Close() })
+	defer stop()
+	if !reach.answersToName() {
+		relayUnchecked(client, up)
+		return
+	}
+	if blocked := relayChecked(client, up, a.host); blocked != nil {
+		blocked.authority = a
+		p.refuse(nil, blocked)
+	}
+}
+
 // Hijack leaves early client bytes in the HTTP server's reader. The TLS
 // handshake consumes those bytes before reading directly from the socket.
 type bufferedConn struct {
