@@ -60,17 +60,17 @@ in the sandbox.
 - Changing the `default` preset (it keeps `vcs-github`).
 - Chaining through an upstream (corporate) proxy. The current proxy doesn't
   either; with the new dialer it would be a dialer option.
-- Approving credential grants on first use, like a hold; see "Future:
-  approving grants on first use". This project uses `vibepit trust`.
+- Approving credential grants on first use, like a hold; see
+  `netproxy/docs/open-questions.md`. This project uses `vibepit trust`.
 - Telemetry exporter configuration in vibepit. `netproxy` provides the
   telemetry APIs now; vibepit keeps exporting off.
 - Limits on connections or leaf issuance in vibepit's own proxy: the sandbox
   can only starve its own proxy. `netproxy` has a connection cap as an
   option for other embedders (section 11).
-- Replacing the config of a running proxy (`ApplyConfig`); see "Future:
-  replacing the config at runtime".
+- Replacing the config of a running proxy (`ApplyConfig`); see
+  `netproxy/docs/open-questions.md`.
 - OAuth flows run by agents (Claude Code `/login`, Codex login). Planned with
-  the host daemon; see "Future: OAuth with the host daemon". Host CLIs that
+  the host daemon; see `netproxy/docs/open-questions.md`. Host CLIs that
   manage their own OAuth (`gh auth token`, `gcloud auth print-access-token`)
   already work through `command` sources.
 
@@ -131,7 +131,7 @@ In vibepit:
 - [Read config files once, at session start](../../adr/0006-config-read-once-per-session.md)
 
 goproxy's years of fixes are the checklist for the edge cases the new code
-owns; see "Edge cases from goproxy's history" in section 1.
+owns; see [`netproxy/docs/acceptance.md`](../../../netproxy/docs/acceptance.md#edge-cases-from-goproxys-history).
 
 ## Design
 
@@ -163,7 +163,7 @@ without holds, for each open connection and closes those whose outcome
 became stricter:
 
 - a tunnel whose target would now be refused or inspected;
-- a inspected connection whose target would now be refused.
+- an inspected connection whose target would now be refused.
 
 The client reconnects and gets the new decision. Each closure is a flow
 record on the connection's kind with its own code. A inspected connection
@@ -294,7 +294,7 @@ one place:
    dial (below), so they still hold on a reconnect.
 2. **Request authorization**, for every request the proxy forwards: request
    rules, audit mode, scanners, then secret injection. It runs for every
-   request form: ordinary `http://` proxy requests, HTTP/1.1 inside a
+   request form: ordinary `http://` proxy requests, HTTP/1.1 inside an
    inspected `CONNECT`, and HTTP/2 streams. The same upstream request gets
    the same decision however it reaches the proxy.
 
@@ -385,7 +385,7 @@ until the server has answered.
   runs every known case against OpenSSL, Go, and Node servers. A new case
   found later is added to that harness first.
 
-**Inside a inspected connection.**
+**Inside an inspected connection.**
 - The request's authority must equal the `CONNECT` target (default port
   applied): `r.Host` (the `Host` header or HTTP/2 `:authority`) and, for an
   absolute-form request, the URL's host and scheme `https`. A mismatch gets a
@@ -397,7 +397,7 @@ until the server has answered.
   handler cannot independently verify both authorities. Ordinary HTTP
   proxy requests still use absolute form. goproxy serves coalesced requests
   (`TestMitmHTTP2Coalescing`), the new proxy deliberately does not.
-- The client must speak TLS. Only `tls.Server` reads a inspected connection,
+- The client must speak TLS. Only `tls.Server` reads an inspected connection,
   so cleartext and h2c are never served; a non-TLS first byte closes the
   connection.
 - A failed handshake with the client is recorded. A client that doesn't
@@ -414,7 +414,7 @@ until the server has answered.
   option to skip verification. The proxy image must carry CA roots.
 - **Every upstream dial connects to a validated address.** Today the CIDR
   check and the dial resolve the hostname separately, so the address dialed
-  can differ from the one checked; a inspected connection can also open
+  can differ from the one checked; an inspected connection can also open
   several upstream connections over its life. The dialer resolves the
   hostname once per dial, getting both the CNAME chain and the addresses
   (through the resolver the embedder supplies, section 11; the proxy
@@ -461,7 +461,7 @@ until the server has answered.
     with a body, and the `http-connect` (or `host-port`) record carries the
     block. Today a refused `CONNECT` is closed without a response; every
     refusal at `CONNECT` now answers 403.
-  - *Request* (ordinary `http://`, or inside a inspected connection, whose
+  - *Request* (ordinary `http://`, or inside an inspected connection, whose
     `CONNECT` was answered before any dial): the request gets a 403 with the
     block body, and its `http-request` record carries the code, with the
     connection as `parent`. This also covers a reconnect late in a
@@ -473,90 +473,9 @@ until the server has answered.
   again.
 
 **Edge cases from goproxy's history.** goproxy's fixes over the years are the
-checklist for what the new code owns. Each item names the goproxy fix
-(release and PR, from its release notes and tests in v1.9.4), how the new
-proxy handles it, and needs a test. Where the standard library handles it,
-the test pins that our glue doesn't break it.
-
-- **Early client bytes after `CONNECT`** (v1.9.3 #814, MITM and tunnel;
-  `TestConnectEarlyClientBytes`): a client may send its TLS ClientHello in
-  the same write as `CONNECT`; those bytes sit in the server's read buffer and
-  are lost if the tunnel or handshake reads the raw socket. The hijacked
-  `bufio.Reader` is drained first by both the copy loop and `tls.Server`.
-  Test both paths with `CONNECT` and ClientHello in one write.
-- **`CONNECT` reply line** (v1.9.1 #804, issue #802; v1.8.2 #749 wrote
-  `HTTP/0.0`): reply with the client's HTTP version and
-  "200 Connection established".
-- **`Expect: 100-continue`** (v1.9.3 #810; `TestMitmSendsContinueBeforeReadingBody`,
-  `TestMitmDoesNotSendContinueAfterFinalResponse`): without a `net/http`
-  server on the inspected connection nobody sends `100 Continue` and the
-  client waits forever; after a final response it must not be sent, and the
-  connection must be closed rather than left waiting for a body that never
-  comes. `http.Server` does all three; a request refused before its body is
-  read gets its 403 without `100 Continue`. Test an allowed upload, a refused
-  one, and a body-dependent `when` rule.
-- **WebSocket upgrades** (v1.7.0 #637 rewrite; v1.9.2 #805 early first frame;
-  v1.2.2 #606 default port; v1.2 #505 scheme): `ReverseProxy` handles HTTP/1.1
-  `Upgrade` by switching to a bidirectional copy. Test a WebSocket through a
-  inspected connection and through a tunnel, including a first frame sent in
-  the same write as the upgrade request (bytes buffered at hijack must not be
-  dropped; wrap if `ReverseProxy` loses them). WebSockets over HTTP/2
-  (extended `CONNECT`, RFC 8441) are not supported in the first version.
-- **HTTP/2** (v1.9.0 #785 MITM; v1.8.1 #742 missing `Content-Length` from an
-  HTTP/2 upstream to an HTTP/1.1 client; v1.8.3 #755 upstream protocol version
-  leaking into the response; v1.7.1 #651 ALPN; tests for concurrent streams,
-  h2c, coalescing): test HTTP/1.1 client with HTTP/2 upstream and the
-  reverse, concurrent streams on one connection, and that the client sees its
-  own protocol version. h2c and coalescing are refused (above). `CONNECT` sent
-  to the proxy over HTTP/2 is out of scope: the sandbox talks HTTP/1.1 to the
-  proxy.
-- **Bodiless responses** (v1.9.1 #797; v1.8.4 #770 304, #776 `NoBody`; v1.2
-  #473 HEAD `Content-Length`): HEAD, 204, and 304 must never be framed as
-  chunked, or the stray framing corrupts the next response on a kept-alive
-  connection. Test each, over HTTP/1.1 and HTTP/2 upstreams, followed by a
-  second request on the same connection.
-- **Response head and headers** (v1.8.5 #787 head in one write, since many
-  tiny TLS records broke strict WebSocket clients; v1.8.5 #791 and v1.8.4
-  #771 headers overwritten; v1.8.4 #773 trailers): `http.Server` buffers the
-  head; `ReverseProxy` forwards trailers. Test trailers end to end (gRPC
-  relies on them) and multi-value headers.
-- **Body lifecycle and streaming** (v1.9.3 #812 body closed twice; v1.8.1
-  #744 request body not closed on a custom response; v1.8.6 #794 streaming;
-  v1.2 #523 flushing; `TestMitmResponseStreamsSSE`): stream bodies both ways
-  without buffering (except the capped buffering for `when` rules that read
-  the body), close every body once, and flush server-sent events as they
-  arrive (`ReverseProxy` flushes `text/event-stream` immediately). Test an SSE
-  stream that delivers events before the upstream finishes.
-- **Connection close and keep-alive** (v1.9.3 #815 `Connection: close`;
-  v1.8.0 #734 keep-alive; v1.8.4 #779 close when the upstream errors; v1.2.1
-  #587/#588 non-persistent connections; v1.2 #541 close on failed handshake):
-  `http.Server` handles `Connection: close` and keep-alive; the
-  one-connection listener and the hijacked socket are closed when the server
-  is done or the handshake fails. Test each, with a raw client that can tell
-  whether the proxy closed.
-- **Request cancellation** (v1.6.0 #634; v1.2 #483/#462 contexts): a client
-  that goes away cancels the upstream request through the request context.
-  Test that a disconnect mid-request ends the upstream request.
-- **Proxy and hop-by-hop headers** (v1.2 #460 `KeepHeader`): `ReverseProxy`
-  removes hop-by-hop headers, including `Proxy-Connection` and
-  `Proxy-Authorization`. The proxy adds no `X-Forwarded-*` headers.
-- **Header canonicalization** (v1.2.4 #607, v1.2 #553): goproxy offers to keep
-  header-name case. `net/http` canonicalizes HTTP/1.1 header names and HTTP/2
-  lowercases them anyway; accepted and documented.
-- **Malformed requests** (v1.9.2 #809 panic on a malformed URL; v1.8.6 #793
-  unexpected scheme): the `net/http` parser rejects malformed requests before
-  the handler; the handler validates scheme and authority. Fuzz the handler's
-  target parsing.
-- **Certificates and upstream TLS** (v1.2 #432 validity too long, #466
-  invalid certificates, #355 random serials; v1.8.4 #774 `InsecureSkipVerify`
-  on the origin transport; v1.9.4 #822 leaf key derivation): short-lived
-  leaves with random serials and fresh random keys; upstream verification
-  always on.
-- **Concurrency** (v1.2 #509 data race in MITM handling): run the proxy tests
-  under the race detector.
-- **Timeouts** (no goproxy fix, but its inner MITM loop sets none): the
-  one-connection servers set read-header and idle timeouts so an idle
-  inspected connection doesn't hold resources forever.
+checklist for what the new code owns. The list, with the goproxy fix behind
+each item and how the new proxy handles it, is in
+[`netproxy/docs/acceptance.md`](../../../netproxy/docs/acceptance.md#edge-cases-from-goproxys-history).
 
 ### 2. Rule model
 
@@ -601,7 +520,7 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   A client can tunnel to an allowed name X honestly and then ask for A in
   the encrypted request. Servers accept that when X's certificate also
   covers A, which is how HTTP/2 connection reuse works, and a tunnel can't
-  see it. No credential can travel that way, since injection needs a
+  see it. No credential can travel that way, since injection needs an
   inspected connection. A host that needs path rules should still not have
   a tunneled neighbour under the same certificate; the built-in presets
   follow that (section 4), and the threat model says so.
@@ -826,7 +745,7 @@ not in project config):
   neighbour of the `githubusercontent.com` hosts that `github-read`
   restricts. The GitHub presets therefore replace `cdn-github` as well and
   carry its two hosts with rules. Homebrew downloads its bottles from
-  `ghcr.io`; that this still works through a inspected connection has to
+  `ghcr.io`; that this still works through an inspected connection has to
   be tested before the presets ship.
 - **A startup warning catches the rest.** A check per preset can't see what
   another preset or the user's own entries allow. So vibepit warns at
@@ -1057,7 +976,7 @@ with literal parts and exactly one `{random:N}`, for example
   GitHub push protection) if the agent commits it. That is accepted: it is
   worthless, and a scanner hit on it is a useful signal.
 
-**Injection.** For a request inside a inspected `CONNECT` connection that
+**Injection.** For a request inside an inspected `CONNECT` connection that
 passes request authorization (the only request form that can carry a
 credential). A secret's *binding hosts* are the host and port of its
 `inject` entries; the rules below are scoped by them.
@@ -1324,7 +1243,7 @@ protocol-specific.
 - **Kind.** Every network use case is a kind. This project has four:
   - `http-connect`: a `CONNECT`, or the host admission of an ordinary
     `http://` request; target `{host, port}`.
-  - `http-request`: a request the proxy authorizes, inside a inspected
+  - `http-request`: a request the proxy authorizes, inside an inspected
     connection (`mode: inspected`) or as an ordinary `http://` request
     (`mode: plain`); target `{host, port}`, details method, path, query
     parameter names, status. Path refusals, scanner findings, audit
@@ -1351,7 +1270,7 @@ protocol-specific.
   written at once. A forwarded request is written when the response status
   arrives or the upstream fails, not when the body ends, so a long download
   or an event stream shows up while it runs. A connection gets one
-  `http-connect` record when its admission is decided: for a inspected
+  `http-connect` record when its admission is decided: for an inspected
   connection that is at `CONNECT`, before any dial; for a tunnel it is after
   the dial, so a refused dial is that record's block. Later events on the
   connection (a failed client handshake, a server-name mismatch, a closure
@@ -1830,96 +1749,12 @@ TUI. Also where the proxy's config lives and what survives a restart:
 - The control API's mTLS credentials: Ed25519, generated per session, valid
   for 30 days; `netproxy` receives the `tls.Config` from vibepit.
 
-**Behaviour carried over from `proxy/`.** goproxy's history is the checklist
-for the data path (section 1); vibepit's own proxy is the checklist for
-policy, holds, and DNS. Its fixes are easy to lose in a rewrite because many
-of them are orderings and spellings, not features. Each item names the tests
-that pin it today. Those tests are ported to `netproxy` on a small harness
-(start a proxy from a config; get its proxy address, DNS address, and a
-control client), with the control API calls translated to `/decisions` and
-the rules endpoint. There is no runtime opt-in, so the ported suites
-passing, together with the root `integration_test.go`, is the gate for the
-cutover.
-
-- **One spelling per target** (`TestCanonicalTarget`,
-  `TestConnectChecksDialedPort`, `TestPlainHTTPChecksDialedPort`,
-  `TestPlainHTTPForwardsToCanonicalTarget`, `TestPaddedAllowPortForwards`,
-  `TestEnforcedDenyZeroPaddedPortCannotReachUpstream`,
-  `TestEnforcedDenyTrailingDot`, `TestPlainHTTPUnknownSchemeBlocked`): hosts
-  are lowercased and lose trailing dots, ports are decimal without padding
-  and default to the scheme's, and IPv4-mapped IPv6 literals are unmapped.
-  Every check, hold, flow record, and the dial use that one form, so no
-  spelling gets around a deny. A target no dial could use (bad port, empty
-  host, stray colon) is refused before any check or hold.
-- **Deny wins, also in a race** (`TestEnforcedDenyFiltering`,
-  `TestAllowAndDenySerialize`, `TestDeniedBetweenFilterAndHoldAdmission`,
-  `TestDeniedConcurrentAllowRelease`,
-  `TestHoldDeniedStaysBlockedDespiteRacingAllow`): rule changes are
-  serialized, and a request the user denied never passes because an allow
-  raced the deny.
-- **An allow of a denied target is refused whole**
-  (`TestAllowOfEnforcedDeniedTargetRejected`,
-  `TestAllowRejectionNamesEveryDeniedEntry`,
-  `TestAllowValidatesBeforeDenyCheckAndErrorsAreJSON`): nothing is applied,
-  so the caller never saves an allow that can't take effect. The error is
-  JSON and names every denied entry, quoted, because the names are the
-  sandbox's choice and end up in a terminal.
-- **A decision is recorded before its holds end, and a new hold checks again
-  under its lock** (`TestHolds_AllowedBeforeRegistration`,
-  `TestHolds_AllowRaceNeverStrands`, `TestHolds_DeniedBeforeRegistration`,
-  `TestControlAPI_AllowHTTPEndsMatchingHolds`,
-  `TestControlAPI_DenyEndsHold`): no request is left waiting on a target
-  that was just decided.
-- **A released hold is checked again** (`TestHTTPProxy_HeldThenAllowed`,
-  `TestHTTPProxy_HeldThenCIDRBlocked`, `TestHTTPProxy_HeldCONNECTDenied`):
-  the deny rules and the dial checks still apply after an allow.
-- **Hold outcomes** (`TestHolds_ConcurrentRequestsShareOneHold`,
-  `TestHolds_CancelledRequestLeavesOthers`,
-  `TestHTTPProxy_AbandonedHoldNotLogged`,
-  `TestHTTPProxy_RejectedResponseSaysSo`, `TestHolds_Limits`,
-  `TestHTTPProxy_NoWatcherBlocksImmediately`, `TestHolds_NewHoldAfterEnd`):
-  requests for one target share a hold; a client that left is not logged as
-  a block; a target rejected for the session is never held again and the
-  response says so; past the limits, or with nobody watching, requests are
-  blocked at once.
-- **Watchers leaving** (`TestHolds_LastWatcherLeaving`,
-  `TestHolds_UnwatchedHookRechecksWatchers`,
-  `TestHolds_DroppedWatcherKeepsHolds`,
-  `TestEventHub_DropDoesNotFireOnEmpty`,
-  `TestControlAPI_ClosingStreamEndsHolds`): holds end as unwatched when the
-  last watcher leaves, but not when it was dropped for falling behind, since
-  it reconnects.
-- **Aliases and CIDR fail closed** (`TestHTTPRefusesAliasOfDeniedName`,
-  `TestDNSRefusesAliasOfDeniedName`, `TestHTTPSkipsAliasLookupWhenUseless`,
-  `TestAliasLookupAbandonedNotLogged`, `TestCheckRequestBlockCode`): a chain
-  or an address that can't be looked up blocks, with its own code; a lookup
-  that failed only because the client left is not logged as a DNS failure.
-  Today the alias lookup is a second query, skipped when there are no deny
-  rules and for IP literals. In `netproxy` the chain comes with the dial's
-  own lookup (section 1), so there is nothing left to skip, and that test
-  becomes "an IP literal needs no lookup".
-- **DNS** (`TestDNSRefusesMultipleQuestions`, `TestDNSHostVibepit`,
-  `TestDNSServerBlockedIPCode`): a message with more than one question is
-  refused, since only the first would be checked; `host.vibepit` answers an
-  A query with the proxy IP and other types with an empty answer.
-- **Stream order under load** (`TestControlAPI_EventsNoGapUnderLoad`,
-  `TestLogBuffer_OnAddInIDOrder`, `TestControlAPI_EventsReplayHoldOutcome`,
-  `TestControlAPI_EventsOutlivesServerTimeouts`,
-  `TestEventHoldDeadlineUsesReaderClock`): events leave in sequence order
-  with none lost between history and live; a hold's outcome is on its record
-  before the event goes out; the stream outlives the server's read and write
-  timeouts.
-- **Control API survives a handler panic** (`TestControlAPIPanicRecovery`):
-  the caller gets a 500 and the proxy keeps running.
-- **A host the sandbox named with a `*` is never allowable**
-  (`TestLogEntryAllowable`): the sandbox chooses the host, and allowing
-  `**.*:443` as it stands would open every host on that port. The same
-  holds for paths with pattern syntax (section 9).
-- **Saved denies survive a restart**
-  (`TestPersistentDenyReloadIntegration`): a deny saved during a session
-  still blocks after the proxy starts again from its config. This one stays
-  in the root module: it goes through vibepit's config loading and saving,
-  which `netproxy` doesn't have.
+**Behaviour carried over from `proxy/`.** vibepit's own proxy is the
+checklist for policy, holds, and DNS. The list, with the tests that pin each
+item today, is in
+[`netproxy/docs/acceptance.md`](../../../netproxy/docs/acceptance.md#behaviour-carried-over-from-proxy).
+There is no runtime opt-in, so the ported suites passing, together with the
+root `integration_test.go`, is the gate for the cutover.
 
 **Things `netproxy` makes configurable instead of hard-coding:** block
 message text, host rewrites (`host.vibepit` becomes a general name → gateway
@@ -2026,384 +1861,12 @@ update; the changelog and the update docs say so.
 
 ### 13. Behavior the tests must pin
 
-**First acceptance test, written before the rest of `netproxy`:**
-a whole-host allow plus one explicit path deny, exercised through every
-supported request form (ordinary `http://` proxy requests, HTTP/1.1 inside
-`CONNECT`, HTTP/2 streams). For each, assert the client gets
-a 403 and the upstream receives zero requests. Repeat with a host admitted
-only by a path allow: a non-matching request gets a 403 with zero upstream
-requests, and a matching request reaches the upstream exactly once, through
-each request form. Repeat once more with the path restriction expressed only
-in a `when` condition on `request.path`.
+The list is in
+[`netproxy/docs/acceptance.md`](../../../netproxy/docs/acceptance.md). Each
+item is ticked off there when its test lands.
 
-- Inner `Host`/`:authority` and absolute-form URL host mismatches are
-  rejected; cleartext after a inspected `CONNECT` is rejected.
-- Credentials are never sent upstream over `http`, cleartext inside
-  `CONNECT`, or a port other than the binding's.
-- Each upstream dial, including a reconnect late in a long-lived inspected
-  connection, goes to an address that passed the CIDR check, even if DNS
-  changes in between.
-- Allows and credential paths require every path interpretation in scope;
-  `..%2F` traversal is rejected; scoped npm names still pass under `/**`.
-- Flow records in the ring buffers and on `/events` contain no query values,
-  placeholders, or secret values, including for blocked requests.
-- Project trust: a project whose config is not approved doesn't start (`run`
-  asks, `up` refuses), with or without credential grants; a hand edit of
-  the project config asks again, and a change to comments or order doesn't;
-  a save made through vibepit (setup, CLI, monitor, prompt) keeps the
-  approval when the file was approved before it and doesn't when it wasn't;
-  a change to the canonical credential policy without a project edit
-  (built-in preset change, global edit to a grant the project contributes
-  to) asks again; two checkouts with different project grants each get only
-  their own plus the global ones; secret values or sources in a project
-  config are startup errors; `audit` in project config is an error.
-- Ordinary `http://` proxy requests get the same host admission as
-  `CONNECT` (holds and host-level denies) and the same checks at their dial
-  (alias denies and CIDR).
-- An ordinary proxy request with an absolute `https://` URL gets a 400 and
-  the upstream receives nothing.
-- Alias and CIDR checks run on every upstream dial; the `host.vibepit`
-  gateway route works while another name resolving to the same private
-  address is blocked.
-- A placeholder used as a query parameter name doesn't appear in the ring
-  buffer entry or the `/events` output.
-- After a proxy restart, before any values are pushed: a request that needs
-  a secret gets the "not loaded" 403; a public request that carries the
-  placeholder in the service's header goes upstream without it; a
-  placeholder sent anywhere else is still blocked; no flow record contains
-  a placeholder. In `run` mode the attached CLI pushes the values again
-  after the restart, and injection works without `secret refresh`.
-- No redirect is followed by the proxy.
-- Every item in "Edge cases from goproxy's history" (section 1) has a test:
-  early client bytes, `CONNECT` reply version, `100-continue`, WebSockets
-  (including an early first frame), HTTP/1.1 and HTTP/2 combinations,
-  bodiless responses on kept-alive connections, trailers, SSE streaming,
-  connection close, cancellation, hop-by-hop headers, malformed targets,
-  certificates, and timeouts. The suite also runs under the race detector.
-- A coalesced HTTP/2 request for another host gets a 421.
-- Event stream: a client that applies the snapshot and then every change
-  ends with the same state as a fresh snapshot; a policy change from one
-  client reaches every other subscriber; every stream starts with a
-  snapshot, and a resume replays only the flow records after its point, each
-  exactly once; a restarted proxy (new instance ID) and a resume point past
-  the ring buffer both produce an explicit gap; a dropped slow subscriber
-  that reconnects gets the flow records it missed or a gap, never silently
-  fewer; topics and kinds filter what a subscriber receives, including the
-  sections of the snapshot.
-- Policy changes and open connections: a deny, or the first request rule
-  for a host, added at runtime closes the open tunnels it covers, and the
-  reconnect is refused or inspected; a deny on a name also closes a tunnel
-  to an alias of it, from the chain kept at the dial; a tunnel to another
-  host stays open; a inspected connection applies a new path deny to its
-  next request without being closed; a new allow closes nothing. After a
-  deny on a name, a request to an alias of it is refused even though an
-  upstream connection to that server was still pooled.
-- `when` ambiguity: a repeated query parameter or header that a condition
-  references, a query string that doesn't parse cleanly, and a JSON body
-  with a duplicate key each make an allow not match and a deny match.
-- A client that rejects the inspection CA produces a failed-handshake flow
-  record. In audit mode a host on the exclusion list is tunneled and its
-  pinned client works; a host that rules terminate stays inspected; the
-  exclusion list in a project config is an error.
-- `Close`: with an open tunnel, a inspected connection with a request in
-  flight, an upgraded WebSocket, an open hold, and a subscriber, `Close`
-  returns, all of them have ended, no goroutine of the instance is left,
-  and a new instance can serve on the same address at once.
-- Resolver: `netproxy` runs with a resolver the caller supplies; a resolver
-  error refuses the dial. A name from `extra-hosts` is reached through the
-  static table without a DNS query, and its address still passes the CIDR
-  check. `host.vibepit` works with the gateway given as an address.
-- Generic protocol: every kind's flows, holds, and target rows go through
-  the same event types, and decisions on allowable targets through
-  `/decisions`; a client built without knowledge of `host-port` can still
-  show and allow a held host port.
-- `http-request` flows carry their `http-connect` as `parent`; a forwarded
-  request's record appears when the response status arrives, before a long
-  body ends; `/decisions` refuses an `http-request` target for allow, deny,
-  and reject, and the rules endpoint allows the same request by method and
-  path. A tunnel whose dial is refused has one `http-connect` record, the
-  block; later events on a connection name it as `parent` and don't count
-  as connections in the target row.
-- Paths with pattern syntax: a refused request whose decoded path contains
-  `*`, `{`, or `}` (sent literally or as `%2A`, `%7B`, `%7D`), or an encoded
-  separator, offers no path action in the monitor and is left out of
-  drafted rules; "allow exact path" on `/a%20b` saves `/a b` and that rule
-  matches the same request.
-- Active secrets: a configured secret without a grant sets no env variable
-  and terminates nothing; with a grant on one binding host, the env has the
-  placeholder and every allowed binding host is inspected, so a
-  placeholder sent to another binding host is stripped, not tunneled; audit
-  mode activates a secret that has no grant, except when one of its binding
-  hosts is on the exclusion list; the client-credential alert fires for
-  active secrets only.
-- Placeholder scope: the service's header with the placeholder is stripped
-  on a binding host and blocked on any other host, ordinary `http://`
-  requests included; a different credential in that header raises the
-  alert on a binding host and nothing elsewhere.
-- Project root: a `core.worktree` in the project's git config, and a
-  removed `.git` inside an outer repository, don't move the root; the trust
-  prompt and first-time setup show the root path and name an approved
-  project that the root contains or lies inside.
-- Saves: two simultaneous saves (CLI and monitor) both end up in the
-  session's proxy config; a failing append reports the partial save; a
-  restart enforces a saved rule and drops an unsaved one; a project config
-  edited by hand mid-session (for example a new credential grant) is not
-  loaded by a save or by a proxy restart.
-- Tunnel server name: a tunnel whose ClientHello names another host is
-  closed with nothing sent upstream and a flow record naming both hosts; a
-  matching name passes, also when the ClientHello arrives in the same write
-  as `CONNECT` or split across several records; a ClientHello without a
-  server name, with two names, or with the extension twice is refused; a
-  tunnel whose first record is an alert, a ChangeCipherSpec, or application
-  data is refused, including a warning alert followed by a ClientHello that
-  names another host, and so is an SSLv2-format hello; after a
-  HelloRetryRequest a second ClientHello that names another host is refused
-  and one that keeps the name passes, also with a ChangeCipherSpec or early
-  data before it; IP-literal and `host-port` targets are not checked;
-  cleartext HTTP in a tunnel passes (Node's `fetch` to an `extra-hosts`
-  name works); a tunnel whose first bytes are another protocol (SSH), and
-  one where the server speaks first, work as today; a TLS start that can't
-  be read within the limits is refused. These cases run against OpenSSL,
-  Go, and Node servers, not only against the proxy's own parser, and the
-  reading of the handshake is fuzzed.
-- Every host in `github-read` and `github-write` is inspected; none is
-  left as a whole-host entry, also when `default` is active next to them
-  (`vcs-github` and `cdn-github` are replaced). The GraphQL presets add
-  their one rule and replace nothing. A whole-host entry next to a
-  restricted host under the same parent domain produces the startup
-  warning. Checked by hand before the presets ship, since it needs the live
-  network: Homebrew installs a bottle through the inspected `ghcr.io`.
-- Alias check for request-level denies: a tunnel to an allowed name that
-  aliases a name with a path deny is refused, with a reason that names it;
-  the same name with a request rule of its own is inspected and reachable;
-  a inspected connection is not refused for its chain; an ordinary request
-  whose `Host` header names another host goes upstream under the URL's
-  host.
-- Dial refusals: a tunnel to a name that resolves into a blocked range gets
-  a 403 on `CONNECT` and a blocked `http-connect` record; the same name
-  inside a inspected connection, or as an ordinary request, gets a 403 on
-  the request and a blocked `http-request` record with its parent; an
-  unreachable upstream is a 502, not a block.
-- A flow record's `rule` resolves to a rule in the snapshot that carries the
-  origin the embedder set.
-- Every item in "Behaviour carried over from `proxy/`" (section 11) has a
-  ported test.
-- An ordinary `http://` request produces an `http-connect` and an
-  `http-request` (`mode: plain`) record; a path refusal on it is a refused
-  `http-request` the monitor can act on.
-- A subscription with `tail=N` receives a completed request from before it
-  opened, and a request arriving while it opens exactly once.
-- Evicting a target row emits `target` with `op: remove`, also while an
-  update for that row is pending; the subscriber's table then equals a fresh
-  snapshot.
-- Holds are per kind: a watcher for `http-connect` only doesn't make
-  `host-port` requests wait; when the last watcher for a kind leaves, that
-  kind's holds end as unwatched.
-- The status section in the snapshot matches the proxy's state, and
-  `status` events keep it current with telemetry switched off.
-- Telemetry: without providers, telemetry is a no-op; with test providers,
-  spans and metrics appear with only bounded attributes; no span attribute or
-  log field contains query values, placeholders, or secret values; upstream
-  requests carry no trace headers; an incoming `traceparent` is ignored by
-  default.
-- Only subscribers of the `holds` topic enable holds; a subscriber to other
-  topics alone gets no holds and no "unwatched" endings when it leaves.
-- `netproxy` works without its HTTP control API through the Go API alone.
-- A rule saved during a session is in the session's proxy config file, and a
-  restarted proxy container enforces it, with the file renamed into place
-  while the container ran; the file survives a reboot.
-- `host-port`: traffic to `host.vibepit:<port>` produces `host-port` flows,
-  is held when not allowed, and allowing it writes `allow-host-ports`; HTTP
-  rules never decide it: a broad allow such as `*.*:*` loads and doesn't
-  open a host port; an entry whose host pattern ends in `vibepit`, and a
-  `deny-http` entry that matches an allowed host port (such as `*.*:3000`
-  next to `allow-host-ports: [3000]`), fail at startup with the lines to
-  write instead.
-- Hosts without request rules or secrets are tunneled, not inspected.
-- Older-format configs produce identical decisions, apart from the
-  announced breaks (section 12).
-- Deny wins over every allow, including preset and secret rules.
-- Path normalization rejections; case rules for allows vs denies; a single
-  trailing slash is ignored on pattern and path for allows and denies, and
-  `//` is still rejected.
-- Body cap and `when` error behavior for allows vs denies.
-- Scanners run before secret injection and see the agent's original
-  headers; findings never contain the matched value.
-- `request.graphql.queryOnly` is false for mutations, subscriptions, mixed
-  documents, mutations after comments or fragments, batched arrays, and
-  bodies with a duplicate `query` key.
-- Secrets never appear in flow records, events, snapshots, API responses, or
-  errors.
-- Injection only within the service's host and path binding; placeholder
-  stripping and misuse blocking. A stripped placeholder marks the flow
-  record as secret withheld, also for a "would block" request in audit mode,
-  which goes out without a credential. A credential the client sent itself
-  is replaced when a grant matches and forwarded when none does, with an
-  alert finding either way that doesn't contain it.
-- Injection sets the header when the agent sent none, and replaces every
-  value when it sent one or several; a git clone and push through a
-  inspected connection work with no credential helper in the sandbox.
-- A `*`, an IP address, or a trailing dot in a service's `hosts` is a
-  config error, for built-in and inline services; a wildcard rule host with
-  `secret` attaches the credential only on the binding's literal hosts.
-- An inject entry bound to a listed public registry is a config error
-  without `public-registry: true` and works with it.
-- `placeholder` templates: invalid literals, a missing or repeated
-  `{random:N}`, and `N` under 24 are config errors; a templated placeholder
-  is stripped, detected outside its binding, and redacted like the default
-  form.
-- Two secrets with grants that overlap on origin, header, and path produce
-  a startup warning; disjoint path patterns produce none; the overlapping
-  request is still blocked at runtime.
-- `request.git`: a push that creates or updates `refs/heads/*` matches the
-  `github-write` push rule; a deletion, a tag, a `refs/notes/*` update, or a
-  mixed push containing any of them gets a 403 with zero upstream requests.
-  Parse errors (malformed pkt-line, missing flush within the cap, bad object
-  ID, a ref name `check-ref-format` rejects, an unknown
-  `Content-Encoding`) make an allow fail and a deny match. A
-  gzip-encoded command list is parsed. A receive-pack `POST` with a
-  misleading `Content-Type` is still parsed. A pack larger than the cap
-  streams upstream without being buffered. Referencing `request.git.updates`
-  on a non-push request is an evaluation error.
-- `github-write` REST rules refuse ref deletion, ref creation outside
-  `refs/heads/`, forced ref updates, and tag and release endpoints.
-- Every sandbox CA variable of section 1 points at the bundle, and the
-  troubleshooting file is mounted read-only, outside the home volume, in
-  every way into the sandbox listed under sandbox trust below.
-- HTTP/2 and WebSocket requests through a inspected connection.
-- Sandbox trust: the PEM bundle and the Java truststore hold the proxy's
-  roots plus the inspection CA; the truststore loads in the oldest supported
-  JDK and a current one, with and without an explicit store type, and a
-  leaf signed by the inspection CA is accepted; the env and the mounts are
-  there in a first shell, an exec'd shell, a daemon-mode shell, and
-  `vibepit exec`; with the variables unset, the system's `curl` still
-  trusts a inspected host, because the bundle is mounted over the system
-  one.
-- `netproxy` imports no vibepit packages (its own `go.mod` enforces it).
+## Future work and open questions
 
-## Future: OAuth with the host daemon
-
-Not built in this project. Recorded so the service format leaves room for it.
-
-**Model (from Docker Sandboxes' "sentinel masking").** The agent logs in as
-usual, inside the sandbox. The proxy intercepts the provider's token
-endpoint, keeps the real access and refresh tokens, and returns sentinels,
-which the agent stores in its credential file. API calls carrying the
-sentinel get the real token swapped in. A refresh carrying the sentinel
-refresh token is performed with the real one, and the agent again receives
-sentinels. This is the only place the proxy would rewrite bodies (the
-`refresh_token` request field and the token response), defined per service.
-
-A service definition would gain an optional block along these lines:
-
-```yaml
-- name: claude
-  oauth:
-    token-endpoint: {host: platform.claude.com, path: /v1/oauth/token}
-    resource-hosts: [api.anthropic.com]
-    response-fields: {access-token: access_token, refresh-token: refresh_token, expires-in: expires_in}
-```
-
-**Why it needs the daemon.**
-- Real tokens must outlive a session and a proxy restart; otherwise every new
-  session means logging in again, since the sentinels persist in the home
-  volume.
-- Many providers rotate refresh tokens on every refresh, so the newest one
-  must be written back to a store on the host (OpenShell's gateway stages the
-  replacement before committing it).
-- The home volume is shared across sessions, so several proxies may share
-  one login. One owner must serialize refreshes, or they invalidate each
-  other's tokens.
-
-The daemon would own the token store (for example the OS keychain), refresh
-on the host, and hand current tokens to each session's proxy through the same
-control-API path that `vibepit secret refresh` uses. The same daemon would
-also replace manual refresh for `command` sources. OpenShell-style refresh
-strategies (`oauth2-refresh-token`, `oauth2-client-credentials`) for tokens
-the user configures could follow the same path.
-
-## Future: approving grants on first use
-
-Not built in this project; `vibepit trust` covers project grants for now.
-Recorded because the protocol already fits it.
-
-- **Idea.** Instead of approving a project's whole credential policy at
-  startup, the proxy holds the first request that needs an unapproved
-  project grant, and the prompt shows it in context: "~/code/acme wants to
-  send secret `github` to api.github.com for `GET /repos/acme/api/**` (rule
-  from github-read)", with allow for this project, allow for this session,
-  or reject. Only grants that are actually used get asked about, and a
-  config change asks again only when the changed grant is used.
-- **Protocol fit.** A holdable kind such as `credential-grant` with target
-  `{project, secret, grant}`. Holds, `/decisions`, the event stream, and the
-  per-kind watcher rule carry it without anything new. The number of grants
-  is small and fixed by config, so unlike general request-level holds there
-  is no grouping problem.
-- **Shared with `vibepit trust`.** The same per-grant identity (canonical
-  grant including the denies on its origin) and the same store on the host;
-  `vibepit trust` becomes batch approval of open grants, still needed for
-  `up` with nobody attached. Storing approvals stays vibepit's job;
-  `netproxy` only learns that a grant is approved.
-- **To decide then.** Whether a request after a rejected grant gets a 403 or
-  goes out without the credential (placeholder stripped, so public reads keep
-  working).
-
-## Future: replacing the config at runtime
-
-Not built in this project: nothing in vibepit would call it. Recorded with
-its open questions, because an embedder that reloads its config will want
-it.
-
-- **Idea.** `ApplyConfig(cfg)` replaces the whole policy of a running
-  instance atomically and publishes the change on the event stream, so an
-  embedder can reload from any source without dropping connections. vibepit
-  could later watch the session's proxy config and call it.
-- **Until then** an embedder reloads by calling `Close` and starting a new
-  instance with the new config. That drops connections, holds, history, and
-  loaded secret values, which the no-durable-state principle already allows
-  for.
-- **Open questions.**
-  - Runtime decisions that are not in the new config (unsaved allows and
-    denies, session rejections): kept on top of it, or dropped?
-  - Loaded secret values: kept when a secret's name and service binding are
-    unchanged, dropped when the binding changed?
-  - Open holds: evaluated again, released when the new policy allows the
-    target and ended when it denies it?
-  - Open connections: presumably the rule from section 1 (close those whose
-    outcome became stricter).
-  - Scope: policy only, or also host rewrites, CIDR ranges, the resolver,
-    the hold timeout, audit mode, and scanners?
-  - Events: one `policy` event per rule that differs, or one event that
-    carries the new policy?
-  - A request that is being authorized during the swap must see the old
-    policy or the new one, never a mix.
-  - For vibepit's file watching: the config directory is already mounted
-    as a directory (section 11), so a watcher in the proxy would see a file
-    renamed into place.
-
-## Left to the builder
-
-- Verify the preset expressions and evaluation-error semantics with the
-  condition engine before its syntax becomes public config (section 2).
-- Exact names of new config keys for user-defined presets, the audit
-  setting, and its exclusion list, the new control API endpoint, and new
-  block codes.
-- The exact GitHub preset rule lists (verify paths against GitHub's git smart
-  HTTP, REST, and LFS docs), including the REST ref, tag, and release
-  endpoints `github-write` refuses.
-- How a refused push reads in git's output: a `403` with a `text/plain`
-  body, or a `200` carrying a `report-status` `ng <ref> <reason>` line per
-  refused ref, which git prints next to the ref. The decision stays
-  per request either way.
-- The exact public-registry list, and which built-in services need a
-  `placeholder` template (check each client for local token checks).
-- Confirm each sandbox CA variable against current tool versions and drop
-  any that a tool no longer reads.
-- The troubleshooting file's mount path (next to the trust files) and its
-  final wording.
-- Mount paths of the sandbox's trust files, and which JDK versions the
-  truststore test covers.
-- Where the trust record is stored (per `config/paths.go`) and the exact
-  canonical form that is hashed.
-- The draft-rules output mechanism (view plus copy, or write to a file).
-- Monitor key bindings for the new actions, consistent with `a`/`A`/`N`.
+The notes on OAuth with the host daemon, approving grants on first use, and
+replacing the config at runtime, and the details left to the builder, are in
+[`netproxy/docs/open-questions.md`](../../../netproxy/docs/open-questions.md).

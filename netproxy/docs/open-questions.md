@@ -1,0 +1,130 @@
+# Open questions and later work
+
+Not built in the current project. Recorded so the design leaves room for them. "Section N" refers to the [inspection design](../../docs/superpowers/specs/2026-11-17-mitm-inspection-design.md).
+
+## Later: OAuth with the host daemon
+
+Not built in this project. Recorded so the service format leaves room for it.
+
+**Model (from Docker Sandboxes' "sentinel masking").** The agent logs in as
+usual, inside the sandbox. The proxy intercepts the provider's token
+endpoint, keeps the real access and refresh tokens, and returns sentinels,
+which the agent stores in its credential file. API calls carrying the
+sentinel get the real token swapped in. A refresh carrying the sentinel
+refresh token is performed with the real one, and the agent again receives
+sentinels. This is the only place the proxy would rewrite bodies (the
+`refresh_token` request field and the token response), defined per service.
+
+A service definition would gain an optional block along these lines:
+
+```yaml
+- name: claude
+  oauth:
+    token-endpoint: {host: platform.claude.com, path: /v1/oauth/token}
+    resource-hosts: [api.anthropic.com]
+    response-fields: {access-token: access_token, refresh-token: refresh_token, expires-in: expires_in}
+```
+
+**Why it needs the daemon.**
+- Real tokens must outlive a session and a proxy restart; otherwise every new
+  session means logging in again, since the sentinels persist in the home
+  volume.
+- Many providers rotate refresh tokens on every refresh, so the newest one
+  must be written back to a store on the host (OpenShell's gateway stages the
+  replacement before committing it).
+- The home volume is shared across sessions, so several proxies may share
+  one login. One owner must serialize refreshes, or they invalidate each
+  other's tokens.
+
+The daemon would own the token store (for example the OS keychain), refresh
+on the host, and hand current tokens to each session's proxy through the same
+control-API path that `vibepit secret refresh` uses. The same daemon would
+also replace manual refresh for `command` sources. OpenShell-style refresh
+strategies (`oauth2-refresh-token`, `oauth2-client-credentials`) for tokens
+the user configures could follow the same path.
+
+## Later: approving grants on first use
+
+Not built in this project; `vibepit trust` covers project grants for now.
+Recorded because the protocol already fits it.
+
+- **Idea.** Instead of approving a project's whole credential policy at
+  startup, the proxy holds the first request that needs an unapproved
+  project grant, and the prompt shows it in context: "~/code/acme wants to
+  send secret `github` to api.github.com for `GET /repos/acme/api/**` (rule
+  from github-read)", with allow for this project, allow for this session,
+  or reject. Only grants that are actually used get asked about, and a
+  config change asks again only when the changed grant is used.
+- **Protocol fit.** A holdable kind such as `credential-grant` with target
+  `{project, secret, grant}`. Holds, `/decisions`, the event stream, and the
+  per-kind watcher rule carry it without anything new. The number of grants
+  is small and fixed by config, so unlike general request-level holds there
+  is no grouping problem.
+- **Shared with `vibepit trust`.** The same per-grant identity (canonical
+  grant including the denies on its origin) and the same store on the host;
+  `vibepit trust` becomes batch approval of open grants, still needed for
+  `up` with nobody attached. Storing approvals stays vibepit's job;
+  `netproxy` only learns that a grant is approved.
+- **To decide then.** Whether a request after a rejected grant gets a 403 or
+  goes out without the credential (placeholder stripped, so public reads keep
+  working).
+
+## Later: replacing the config at runtime
+
+Not built in this project: nothing in vibepit would call it. Recorded with
+its open questions, because an embedder that reloads its config will want
+it.
+
+- **Idea.** `ApplyConfig(cfg)` replaces the whole policy of a running
+  instance atomically and publishes the change on the event stream, so an
+  embedder can reload from any source without dropping connections. vibepit
+  could later watch the session's proxy config and call it.
+- **Until then** an embedder reloads by calling `Close` and starting a new
+  instance with the new config. That drops connections, holds, history, and
+  loaded secret values, which the no-durable-state principle already allows
+  for.
+- **Open questions.**
+  - Runtime decisions that are not in the new config (unsaved allows and
+    denies, session rejections): kept on top of it, or dropped?
+  - Loaded secret values: kept when a secret's name and service binding are
+    unchanged, dropped when the binding changed?
+  - Open holds: evaluated again, released when the new policy allows the
+    target and ended when it denies it?
+  - Open connections: presumably the rule from section 1 (close those whose
+    outcome became stricter).
+  - Scope: policy only, or also host rewrites, CIDR ranges, the resolver,
+    the hold timeout, audit mode, and scanners?
+  - Events: one `policy` event per rule that differs, or one event that
+    carries the new policy?
+  - A request that is being authorized during the swap must see the old
+    policy or the new one, never a mix.
+  - For vibepit's file watching: the config directory is already mounted
+    as a directory (section 11), so a watcher in the proxy would see a file
+    renamed into place.
+
+## Left to the builder
+
+- Verify the preset expressions and evaluation-error semantics with the
+  condition engine before its syntax becomes public config (section 2).
+- Exact names of new config keys for user-defined presets, the audit
+  setting, and its exclusion list, the new control API endpoint, and new
+  block codes.
+- The exact GitHub preset rule lists (verify paths against GitHub's git smart
+  HTTP, REST, and LFS docs), including the REST ref, tag, and release
+  endpoints `github-write` refuses.
+- How a refused push reads in git's output: a `403` with a `text/plain`
+  body, or a `200` carrying a `report-status` `ng <ref> <reason>` line per
+  refused ref, which git prints next to the ref. The decision stays
+  per request either way.
+- The exact public-registry list, and which built-in services need a
+  `placeholder` template (check each client for local token checks).
+- Confirm each sandbox CA variable against current tool versions and drop
+  any that a tool no longer reads.
+- The troubleshooting file's mount path (next to the trust files) and its
+  final wording.
+- Mount paths of the sandbox's trust files, and which JDK versions the
+  truststore test covers.
+- Where the trust record is stored (per `config/paths.go`) and the exact
+  canonical form that is hashed.
+- The draft-rules output mechanism (view plus copy, or write to a file).
+- Monitor key bindings for the new actions, consistent with `a`/`A`/`N`.
