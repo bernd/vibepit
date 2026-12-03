@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,8 +20,9 @@ type tunnelBlock struct {
 	Code       string
 }
 
-func (route *inspectedRoute) serveTunnel(w http.ResponseWriter, r *http.Request, report func(tunnelBlock)) {
-	up, err := route.dialTunnel(r.Context())
+func (p *inspectionProxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
+	hostPort := p.dialer.hostPorts[a]
+	up, err := p.dialer.dial(r.Context(), a.host, a.port, hostPort, true)
 	if err != nil {
 		writeUpstreamError(w, r, err)
 		return
@@ -32,15 +34,17 @@ func (route *inspectedRoute) serveTunnel(w http.ResponseWriter, r *http.Request,
 	}
 	stop := context.AfterFunc(r.Context(), func() { client.Close(); up.Close() })
 	defer stop()
-	if route.tunnelName == "" {
+	// A literal address has no name to check, and a host port's gateway
+	// does not answer to the name it was reached by.
+	if _, err := netip.ParseAddr(a.host); err == nil || hostPort {
 		relayTunnel(client, up, func() error { return relayBytes(up, client) }, func() error { return relayBytes(client, up) })
 		return
 	}
-	h := tunnelHandshake{client: client, up: up, host: route.tunnelName, replies: make(chan helloReply, 2)}
+	h := tunnelHandshake{client: client, up: up, host: a.host, replies: make(chan helloReply, 2)}
 	relayTunnel(client, up, h.fromClient, h.fromServer)
-	if h.blocked.Code != "" && report != nil {
-		h.blocked.Authority = route.authority.String()
-		report(h.blocked)
+	if h.blocked.Code != "" && p.onTunnelBlock != nil {
+		h.blocked.Authority = a.String()
+		p.onTunnelBlock(h.blocked)
 	}
 }
 

@@ -99,7 +99,7 @@ func TestInspectedConnectionServesOnlyItsAuthority(t *testing.T) {
 func TestInnerAbsoluteFormTargets(t *testing.T) {
 	origin, err := parseAuthority("origin.test:443", "")
 	require.NoError(t, err)
-	route := inspectedRoute{authority: origin}
+	p := &inspectionProxy{}
 	for _, tc := range []struct {
 		target string
 		status int
@@ -115,7 +115,7 @@ func TestInnerAbsoluteFormTargets(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
 			req.Host = "origin.test"
 			w := httptest.NewRecorder()
-			route.serveInner(w, req)
+			p.serveInner(w, req, origin)
 			require.Equal(t, tc.status, w.Code)
 		})
 	}

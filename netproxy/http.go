@@ -19,19 +19,15 @@ import (
 // connections. Keep request cancellation available during egress checks.
 type requestContextKey struct{}
 
-type inspectedRoute struct {
-	authority  authority
-	policy     *policy
-	transport  *http.Transport
-	dialTunnel func(context.Context) (net.Conn, error)
-	inspect    bool
-	tunnelName string // Empty for a literal address or authorized host port.
-}
-
 type inspectionProxy struct {
 	ca            *inspectionCA
-	routes        map[authority]*inspectedRoute
+	policy        *policy
+	dialer        *upstreamDialer
+	roots         *x509.CertPool
 	onTunnelBlock func(tunnelBlock)
+
+	mu         sync.Mutex
+	transports map[authority]*http.Transport
 }
 
 func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cfg upstreamConfig) (*inspectionProxy, error) {
@@ -43,81 +39,89 @@ func newInspectionProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cf
 	if err != nil {
 		return nil, err
 	}
-	p := &inspectionProxy{ca: ca, routes: make(map[authority]*inspectedRoute)}
+	p := &inspectionProxy{ca: ca, policy: pol, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
+	checked := make(map[authority]bool)
 	for _, listed := range pol.rules() {
-		key := listed.authority
-		if _, done := p.routes[key]; done {
+		a := listed.authority
+		if checked[a] {
 			continue
 		}
-		hostPort := dialer.hostPorts[key]
-		if pol.alias(key, inspected).outcome == blocked {
-			dialer.aliasRules[key] = denyHostAlias
-		} else if pol.alias(key, tunneled).outcome == blocked {
-			dialer.aliasRules[key] = denyTunnelAlias
+		checked[a] = true
+		if pol.alias(a, inspected).outcome == blocked {
+			dialer.aliasRules[a] = denyHostAlias
+		} else if pol.alias(a, tunneled).outcome == blocked {
+			dialer.aliasRules[a] = denyTunnelAlias
 		}
-		conn := pol.connection(key).outcome
-		if conn == blocked {
-			p.routes[key] = nil
-			continue
-		}
-		inspect := conn == inspected
-		if inspect && ca == nil {
-			return nil, fmt.Errorf("%s requires an inspection CA", key)
-		}
-		host, port := key.host, key.port
-		tunnelName := host
-		if ip, err := netip.ParseAddr(host); err == nil {
-			if !ip.Is4() {
-				return nil, fmt.Errorf("%s requires an IPv4 address", key)
-			}
-			tunnelName = ""
-		} else if !hostPort && cfg.resolver == nil && !dialer.config.staticHosts[host].IsValid() {
-			return nil, fmt.Errorf("missing resolver for %s", host)
-		}
-		if hostPort {
-			if !dialer.config.gateway.IsValid() {
-				return nil, fmt.Errorf("missing gateway for %s", key)
-			}
-			tunnelName = ""
-		}
-		tr := &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				if requestCtx, ok := ctx.Value(requestContextKey{}).(context.Context); ok {
-					if err := requestCtx.Err(); err != nil {
-						return nil, err
-					}
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithCancel(ctx)
-					defer cancel()
-					stop := context.AfterFunc(requestCtx, cancel)
-					defer stop()
-				}
-				return dialer.dial(ctx, host, port, hostPort, false)
-			},
-			TLSClientConfig:     &tls.Config{RootCAs: roots},
-			ForceAttemptHTTP2:   true,
-			TLSHandshakeTimeout: 10 * time.Second,
-			IdleConnTimeout:     90 * time.Second,
-		}
-		p.routes[key] = &inspectedRoute{
-			authority:  key,
-			policy:     pol,
-			transport:  tr,
-			inspect:    inspect,
-			tunnelName: tunnelName,
-			dialTunnel: func(ctx context.Context) (net.Conn, error) {
-				return dialer.dial(ctx, host, port, hostPort, true)
-			},
+		if err := p.checkServable(a); err != nil {
+			return nil, err
 		}
 	}
 	return p, nil
 }
 
-func (p *inspectionProxy) closeIdleConnections() {
-	for _, route := range p.routes {
-		if route != nil {
-			route.transport.CloseIdleConnections()
+// A proxy that lacks what a host in its rules needs from the embedder must
+// not start. The first connection would be too late to say so.
+func (p *inspectionProxy) checkServable(a authority) error {
+	conn := p.policy.connection(a).outcome
+	if conn == blocked {
+		return nil
+	}
+	if conn == inspected && p.ca == nil {
+		return fmt.Errorf("%s requires an inspection CA", a)
+	}
+	hostPort := p.dialer.hostPorts[a]
+	if ip, err := netip.ParseAddr(a.host); err == nil {
+		if !ip.Is4() {
+			return fmt.Errorf("%s requires an IPv4 address", a)
 		}
+	} else if !hostPort && p.dialer.config.resolver == nil && !p.dialer.config.staticHosts[a.host].IsValid() {
+		return fmt.Errorf("missing resolver for %s", a.host)
+	}
+	if hostPort && !p.dialer.config.gateway.IsValid() {
+		return fmt.Errorf("missing gateway for %s", a)
+	}
+	return nil
+}
+
+// Each authority has its own transport, so a deny can drop that host's
+// pooled connections and no others. The rules name every host today, which
+// bounds the map; once a rule can match hosts the client names, this needs
+// the bound the leaf cache has.
+func (p *inspectionProxy) transport(a authority) *http.Transport {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if tr := p.transports[a]; tr != nil {
+		return tr
+	}
+	hostPort := p.dialer.hostPorts[a]
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if requestCtx, ok := ctx.Value(requestContextKey{}).(context.Context); ok {
+				if err := requestCtx.Err(); err != nil {
+					return nil, err
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				defer cancel()
+				stop := context.AfterFunc(requestCtx, cancel)
+				defer stop()
+			}
+			return p.dialer.dial(ctx, a.host, a.port, hostPort, false)
+		},
+		TLSClientConfig:     &tls.Config{RootCAs: p.roots},
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	p.transports[a] = tr
+	return tr
+}
+
+func (p *inspectionProxy) closeIdleConnections() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, tr := range p.transports {
+		tr.CloseIdleConnections()
 	}
 }
 
@@ -134,36 +138,35 @@ func (p *inspectionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "expected an absolute http URL or CONNECT", http.StatusBadRequest)
 		return
 	}
-	key, err := parseAuthority(host, port)
+	a, err := parseAuthority(host, port)
 	if err != nil {
 		http.Error(w, "invalid proxy target", http.StatusBadRequest)
 		return
 	}
-	route := p.routes[key]
-	if route == nil {
+	if !isConnect {
+		p.forward(w, r, a, "http")
+		return
+	}
+	switch p.policy.connection(a).outcome {
+	case inspected:
+		p.serveTLS(w, r, a)
+	case tunneled:
+		p.serveTunnel(w, r, a)
+	default:
 		http.Error(w, "origin is not allowed", http.StatusForbidden)
-		return
 	}
-	if isConnect {
-		if route.inspect {
-			route.serveTLS(w, r, p.ca)
-		} else {
-			route.serveTunnel(w, r, p.onTunnelBlock)
-		}
-		return
-	}
-	route.forward(w, r, "http")
 }
 
-func (route *inspectedRoute) serveInner(w http.ResponseWriter, r *http.Request) {
+// serveInner serves one request inside the inspected connection to a.
+func (p *inspectionProxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) {
 	host, err := parseAuthority(r.Host, "443")
-	if err != nil || host != route.authority || r.URL.User != nil {
+	if err != nil || host != a || r.URL.User != nil {
 		http.Error(w, "request authority differs from CONNECT", http.StatusMisdirectedRequest)
 		return
 	}
 	if r.URL.IsAbs() {
 		target, err := parseAuthority(r.URL.Host, "443")
-		if err != nil || target != route.authority || r.URL.Scheme != "https" {
+		if err != nil || target != a || r.URL.Scheme != "https" {
 			http.Error(w, "invalid absolute target inside CONNECT", http.StatusMisdirectedRequest)
 			return
 		}
@@ -176,22 +179,28 @@ func (route *inspectedRoute) serveInner(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "unsupported request inside CONNECT", http.StatusBadRequest)
 		return
 	}
-	route.forward(w, r, "https")
+	p.forward(w, r, a, "https")
 }
 
-func (route *inspectedRoute) forward(w http.ResponseWriter, r *http.Request, scheme string) {
-	if route.policy.request(route.authority, r.URL).outcome == blocked {
-		http.Error(w, "request blocked by policy", http.StatusForbidden)
+// forward asks policy at every request, so a request on a connection that
+// is already open is decided by the rules in force when it arrives.
+func (p *inspectionProxy) forward(w http.ResponseWriter, r *http.Request, a authority, scheme string) {
+	if d := p.policy.request(a, r.URL); d.outcome == blocked {
+		reason := "request blocked by policy"
+		if d.code == hostNotAllowed || d.code == hostDenied {
+			reason = "origin is not allowed"
+		}
+		http.Error(w, reason, http.StatusForbidden)
 		return
 	}
 	proxy := httputil.ReverseProxy{
-		Transport:    route.transport,
+		Transport:    p.transport(a),
 		ErrorHandler: writeUpstreamError,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), requestContextKey{}, pr.Out.Context()))
 			pr.Out.URL.Scheme = scheme
-			pr.Out.URL.Host = route.authority.String()
-			pr.Out.Host = route.authority.String()
+			pr.Out.URL.Host = a.String()
+			pr.Out.Host = a.String()
 			// Path-only policy never parses the query. Preserve signed URLs,
 			// including opaque components ReverseProxy cleans before Rewrite.
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
@@ -263,7 +272,7 @@ func (c *bufferedConn) CloseWrite() error {
 	return net.ErrClosed
 }
 
-func (route *inspectedRoute) serveTLS(w http.ResponseWriter, r *http.Request, ca *inspectionCA) {
+func (p *inspectionProxy) serveTLS(w http.ResponseWriter, r *http.Request, a authority) {
 	buffered := acceptConnect(w, r)
 	if buffered == nil {
 		return
@@ -271,10 +280,9 @@ func (route *inspectedRoute) serveTLS(w http.ResponseWriter, r *http.Request, ca
 	defer buffered.Close()
 	stopClose := context.AfterFunc(r.Context(), func() { buffered.Close() })
 	defer stopClose()
-	host := route.authority.host
 	tlsConn := tls.Server(buffered, &tls.Config{
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			return ca.certificate(host)
+			return p.ca.certificate(a.host)
 		},
 		NextProtos: []string{"h2", "http/1.1"},
 	})
@@ -289,7 +297,7 @@ func (route *inspectedRoute) serveTLS(w http.ResponseWriter, r *http.Request, ca
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
 	srv := &http.Server{
-		Handler:                      http.HandlerFunc(route.serveInner),
+		Handler:                      http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.serveInner(w, r, a) }),
 		BaseContext:                  func(net.Listener) context.Context { return r.Context() },
 		DisableGeneralOptionsHandler: true,
 		Protocols:                    &protocols,
