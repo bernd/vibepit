@@ -18,6 +18,10 @@ _Avoid_: MITM connection, terminated connection, intercepted connection
 The certificate authority whose certificates the proxy presents to the client on inspected connections.
 _Avoid_: MITM CA, session CA, proxy CA
 
+**Server-name check**:
+The check that the TLS handshake on a tunneled connection names the host of its `CONNECT`.
+_Avoid_: SNI check, SNI filtering
+
 ### Upstream
 
 **Static name**:
