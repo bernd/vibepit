@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,8 +20,11 @@ import (
 type requestContextKey struct{}
 
 type proxy struct {
-	ca     *inspectionCA
-	policy *policy
+	ca *inspectionCA
+	// The policy is replaced as a whole, never changed. Whoever decides
+	// loads it at that moment, the dialer included, so a replacement
+	// reaches every later connection, request, and dial.
+	policy atomic.Pointer[policy]
 	dialer *upstreamDialer
 	roots  *x509.CertPool
 	// onBlock is called once for every block, on the goroutine serving the
@@ -40,8 +44,9 @@ func newProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cfg upstream
 	if err != nil {
 		return nil, err
 	}
-	dialer.alias = pol.alias
-	p := &proxy{ca: ca, policy: pol, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
+	p := &proxy{ca: ca, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
+	p.policy.Store(pol)
+	dialer.alias = func(a authority, conn outcome) decision { return p.policy.Load().alias(a, conn) }
 	checked := make(map[authority]bool)
 	for _, listed := range pol.rules() {
 		a := listed.authority
@@ -59,7 +64,7 @@ func newProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cfg upstream
 // A proxy that lacks what a host in its rules needs from the embedder must
 // not start. The first connection would be too late to say so.
 func (p *proxy) checkServable(a authority) error {
-	conn := p.policy.connection(a).outcome
+	conn := p.policy.Load().connection(a).outcome
 	if conn == blocked {
 		return nil
 	}
@@ -139,7 +144,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.forward(w, r, a, "http")
 		return
 	}
-	switch d := p.policy.connection(a); d.outcome {
+	switch d := p.policy.Load().connection(a); d.outcome {
 	case inspected:
 		p.serveTLS(w, r, a)
 	case tunneled:
@@ -177,10 +182,13 @@ func (p *proxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) 
 // forward asks policy at every request, so a request on a connection that
 // is already open is decided by the rules in force when it arrives.
 func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, scheme string) {
-	if d := p.policy.request(a, r.URL); d.outcome == blocked {
+	if d := p.policy.Load().request(a, r.URL); d.outcome == blocked {
 		reason := "request blocked by policy"
-		if d.code == notAllowlisted || d.code == denied {
+		switch d.code {
+		case notAllowlisted, denied:
 			reason = "origin is not allowed"
+		case requestInvalidPath:
+			reason = "request path has a dot segment, an empty segment, or a NUL, which no rule can match"
 		}
 		p.refuse(w, &block{code: d.code, reason: reason, authority: a})
 		return

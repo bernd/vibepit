@@ -319,3 +319,43 @@ func newLoopbackProxy(origins []testOrigin, ca *inspectionCA, roots *x509.CertPo
 		allowCIDRs:  []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 	})
 }
+
+// A replaced policy must reach the dialer too. One that kept asking the
+// policy it was built with would let a new deny miss every alias.
+func TestReplacedPolicyReachesTheDialer(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer up.Close()
+	_, port, err := net.SplitHostPort(up.Listener.Addr().String())
+	require.NoError(t, err)
+	origin, alias := net.JoinHostPort("origin.test", port), net.JoinHostPort("alias.test", port)
+	p, err := newProxy([]rule{{host: origin}}, nil, nil, upstreamConfig{
+		resolver: resolveFunc(func(context.Context, string) (Resolution, error) {
+			return Resolution{Aliases: []string{"alias.test"}, Addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, nil
+		}),
+		allowCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+	require.NoError(t, err)
+	defer p.closeIdleConnections()
+	var reported []block
+	p.onBlock = func(b block) { reported = append(reported, b) }
+	get := func() int {
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://"+origin+"/", nil))
+		return w.Code
+	}
+	require.Equal(t, http.StatusNoContent, get())
+
+	next, err := compilePolicy([]rule{{host: origin}, {host: alias, deny: true}}, nil)
+	require.NoError(t, err)
+	p.policy.Store(next)
+	// A pooled connection is reused without a dial, so it would hide the deny.
+	p.closeIdleConnections()
+	require.Equal(t, http.StatusForbidden, get())
+	require.Len(t, reported, 1)
+	require.Equal(t, denied, reported[0].code)
+	require.EqualValues(t, 1, calls.Load())
+}

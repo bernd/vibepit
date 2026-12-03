@@ -155,7 +155,14 @@ reasoning:
   static name table, and the gateway exception
   ([ADR 0007](../../../netproxy/docs/adr/0007-check-every-dial.md));
 - leaf certificates issued from the inspection CA the embedder supplies
-  ([ADR 0006](../../../netproxy/docs/adr/0006-no-durable-state.md)).
+  ([ADR 0006](../../../netproxy/docs/adr/0006-no-durable-state.md));
+- one policy that decides connections, requests, and DNS aliases, and is
+  replaced as a whole so that each of them sees the rules then in force;
+- one block type, reported in one place, with the codes `not_allowlisted`,
+  `denied`, `request_not_allowlisted`, `request_denied`,
+  `request_invalid_path`, `host_mismatch`, `invalid_target`, `blocked_cidr`,
+  `resolution_failed`, `tunnel_server_name`,
+  `tunnel_encrypted_client_hello`, and `tunnel_invalid_handshake`.
 
 **When.** At `CONNECT`, after the existing host-level checks, the proxy
 terminates TLS for the `host:port` if any of these holds:
@@ -280,22 +287,15 @@ What follows from it:
 The CA is installed in every session (rules can arrive at runtime). The CA
 never goes into the home volume.
 
-**Two decisions.** The proxy makes two separate decisions, each in exactly
-one place:
+**Two decisions.** The proxy decides twice, each in one place in the
+policy: host admission at `CONNECT` and for each ordinary `http://` request,
+and request authorization for every request it forwards, whatever form it
+arrived in. Both are built for rules. Still to build:
 
-1. **Host admission**, shared by both entry points: at `CONNECT`, and for
-   each ordinary `http://` request (which has no `CONNECT` phase; today's
-   `checkRequest` does this for both). It applies host-level allows and
-   denies and holds, and yields block, tunnel, or inspect (`CONNECT`) or
-   block or continue (ordinary request). A host admitted only by path allows
-   is inspected, so its requests can be authorized. Alias (CNAME) deny
-   checks and CIDR checks are not done here once; they run on every upstream
-   dial, so they still hold on a reconnect.
-2. **Request authorization**, for every request the proxy forwards: request
-   rules, audit mode, scanners, then secret injection. It runs for every
-   request form: ordinary `http://` proxy requests, HTTP/1.1 inside an
-   inspected `CONNECT`, and HTTP/2 streams. The same upstream request gets
-   the same decision however it reaches the proxy.
+- in host admission: holds, and the `host.vibepit` rewrite to the
+  `host-port` kind (section 8);
+- in request authorization, after the rules and in this order: audit mode,
+  scanners, secret injection.
 
 **Inside a tunnel.** The server-name check is built. Still to build: a
 block writes a flow record with its own code, naming the `CONNECT` host and
@@ -1084,9 +1084,10 @@ hash of the value.
   path, query parameter names, reason text). Redacting only the scanner's
   finding is not enough, since the request entry itself carries those
   fields.
-- New block codes for request-rule blocks, host mismatch, placeholder
-  misuse, missing secret values, failed client handshakes, server-name
-  mismatches in tunnels, and connections closed by a policy change. None of them can be fixed by allowing the target. A
+- New block codes. Built: request-rule blocks, a path no rule can match,
+  host mismatch, and the tunnel's server-name blocks (section 1). Still to
+  add: placeholder misuse, missing secret values, failed client handshakes,
+  and connections closed by a policy change. None of them can be fixed by allowing the target. A
   request-level "not allowlisted" can be fixed, but only by a rule with a
   method and a path (below), never by allowing its target.
 - `http-request` flows go into their own ring buffer (10k), so floods don't

@@ -8,10 +8,12 @@ import (
 type blockCode string
 
 const (
-	notAllowlisted             blockCode = "not_allowlisted"
-	denied                     blockCode = "denied"
-	requestNotAllowlisted      blockCode = "request_not_allowlisted"
-	requestDenied              blockCode = "request_denied"
+	notAllowlisted        blockCode = "not_allowlisted"
+	denied                blockCode = "denied"
+	requestNotAllowlisted blockCode = "request_not_allowlisted"
+	requestDenied         blockCode = "request_denied"
+	// No rule can allow such a path, so it must not look like a missing allow.
+	requestInvalidPath         blockCode = "request_invalid_path"
 	hostMismatch               blockCode = "host_mismatch"
 	invalidTarget              blockCode = "invalid_target"
 	blockedCIDR                blockCode = "blocked_cidr"

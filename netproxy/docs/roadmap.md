@@ -2,7 +2,7 @@
 
 The order in which the [inspection design](../../docs/superpowers/specs/2026-11-17-mitm-inspection-design.md) gets built. vibepit stays on `proxy/` until the cutover. A milestone is done when the items it names in the [acceptance checklist](./acceptance.md) are ticked.
 
-Built so far: request path rules through every request form, the tunnel server-name check, the per-dial alias and CIDR checks, and leaf issuance from an inspection CA the embedder supplies.
+Built so far: request path rules through every request form, the tunnel server-name check, the per-dial alias and CIDR checks, leaf issuance from an inspection CA the embedder supplies, one policy that decides connections, requests, and DNS aliases, and one block type whose codes are reported in one place.
 
 ## How this work is documented
 
@@ -17,7 +17,7 @@ At the cutover, write the user docs under `docs/content/` from what is left of t
 
 ## netproxy
 
-1. **Policy and rule model.** Host admission next to request authorization in one policy type, methods, the full `when` environment, sets as concrete patterns, rule IDs and origins. Checklist items: path normalization, `when` ambiguity, body cap, header conditions on outbound headers, `request.git`, `request.graphql.queryOnly`, deny wins.
+1. **Policy and rule model.** Methods, the full `when` environment, sets as concrete patterns, rule IDs and origins. Checklist items: path normalization, `when` ambiguity, body cap, header conditions on outbound headers, `request.git`, `request.graphql.queryOnly`, deny wins.
 2. **Holds, event stream, and control API.** Kinds, targets, flow records, the snapshot-then-changes stream with `replay-end`, `/decisions`, the rules endpoint, the Go API under the HTTP handler. Every ported suite needs these. Checklist items: event stream, generic protocol, holds per kind, `tail`, target eviction, status section, parent flows, policy changes and open connections, `Close`.
 3. **DNS and `host-port`.** The DNS server, the static name table, host rewrites. Checklist items: resolver, `host-port`, dial blocks, and the suites ported from `proxy/`.
 4. **Secrets and request scanners.** Service definitions, placeholders, injection, the placeholder scanner, redaction. Checklist items: active secrets, placeholder scope, injection, public registries, placeholder templates, overlap warnings, restart without values.

@@ -118,7 +118,7 @@ func (p *policy) request(a authority, u *url.URL) decision {
 	}
 	paths, ok := pathInterpretations(u)
 	if !ok {
-		return blockedBy(requestNotAllowlisted)
+		return blockedBy(requestInvalidPath)
 	}
 	matched := false
 	for _, rule := range h {

@@ -32,7 +32,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [ ] Ordinary `http://` proxy requests get the same host admission as
   `CONNECT` (holds and host-level denies) and the same checks at their dial
   (alias denies and CIDR).
-  - Partly: alias denies and CIDR at the dial (`TestAliasRulesAtEachEntryPoint`, `TestStaticAddressSubjectToDefaultCIDRs`). Missing: holds.
+  - Partly: host allows and denies (`TestEveryBlockIsReportedOnce`, `TestPolicyDecisions`), alias denies and CIDR at the dial (`TestAliasRulesAtEachEntryPoint`, `TestStaticAddressSubjectToDefaultCIDRs`). Missing: holds.
 - [x] An ordinary proxy request with an absolute `https://` URL gets a 400 and
   the upstream receives nothing.
   - `TestInspectionBoundaries`.
@@ -69,6 +69,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   next request without being closed; a new allow closes nothing. After a
   deny on a name, a request to an alias of it is blocked even though an
   upstream connection to that server was still pooled.
+  - Partly: a replaced policy decides the next request and the next dial, aliases included (`TestReplacedPolicyReachesTheDialer`). Missing: a way to change the policy at runtime, closing open tunnels, and replacing pooled upstream connections.
 - [ ] `when` ambiguity: a repeated query parameter or header that a condition
   references, a query string that doesn't parse cleanly, and a JSON body
   with a duplicate key each make an allow not match and a deny match.
@@ -117,7 +118,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   be read within the limits is blocked. These cases run against OpenSSL,
   Go, and Node servers, not only against the proxy's own parser, and the
   reading of the handshake is fuzzed.
-  - Partly: every case above is tested on the wire (`tunnel_wire_test.go`, `tunnel_test.go`), the read deadlines on a fake clock, and a mismatch, a missing name, ECH, GREASE, and a changed name after a retry against OpenSSL and Node (`tunnel_interop_test.go`), with a fuzz target. Missing: the flow record, which needs flow records to exist; today the outcome is a `tunnelBlock` naming both hosts.
+  - Partly: every case above is tested on the wire (`tunnel_wire_test.go`, `tunnel_test.go`), the read deadlines on a fake clock, and a mismatch, a missing name, ECH, GREASE, and a changed name after a retry against OpenSSL and Node (`tunnel_interop_test.go`), with a fuzz target. Missing: the flow record, which needs flow records to exist; today the outcome is a `block` with its code, the `CONNECT` authority, and the server name.
 - [x] Alias check for request-level denies: a tunnel to an allowed name that
   aliases a name with a path deny is blocked, with a reason that names it;
   the same name with a request rule of its own is inspected and reachable;
@@ -130,7 +131,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   inside an inspected connection, or as an ordinary request, gets a 403 on
   the request and a blocked `http-request` record with its parent; an
   unreachable upstream is a 502, not a block.
-  - Partly: a 403 on `CONNECT` for a blocked range (`TestConnectToBlockedAddressIsBlocked`) and on the request, ordinary and inspected (`TestReconnectRechecksTheWholeAnswer`); a bad upstream certificate is a 502 (`TestInspectionBoundaries`). Missing: flow records.
+  - Partly: a 403 on `CONNECT` and on the request, ordinary and inspected, each reported once with its code and authority (`TestEveryBlockIsReportedOnce`, `TestConnectToBlockedAddressIsBlocked`, `TestReconnectRechecksTheWholeAnswer`); an unreachable upstream and a bad upstream certificate are a 502 and no block (`TestEveryBlockIsReportedOnce`, `TestInspectionBoundaries`). Missing: flow records.
 - [ ] A flow record's `rule` resolves to a rule in the snapshot that carries the
   origin the embedder set.
 - [ ] Every item in "Behaviour carried over from `proxy/`" (below) has a
@@ -159,7 +160,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [x] Hosts without request rules or secrets are tunneled, not inspected.
   - `TestWholeHostTLSIsEndToEnd`.
 - [ ] Deny wins over every allow, including preset and secret rules.
-  - Partly: host and path denies (`TestConnectAdmission`, `TestRequestAuthorization`). Missing: preset and secret rules.
+  - Partly: host and request denies over every allow, for connections, requests, and aliases (`TestPolicyDecisions`, `TestRequestAuthorization`). Missing: preset and secret rules.
 - [x] Path normalization blocks; case rules for allows vs denies; a single
   trailing slash is ignored on pattern and path for allows and denies, and
   `//` is still blocked.
@@ -391,6 +392,7 @@ vibepit's own proxy is the checklist for policy, holds, and DNS. Its fixes are e
   Every check, hold, flow record, and the dial use that one form, so no
   spelling gets around a deny. A target no dial could use (bad port, empty
   host, stray colon) is blocked before any check or hold.
+  - Partly: policy matches one canonical authority, whatever case, trailing dot, or port spelling a rule or a client used (`TestPolicyMatchesHostAndPort`, `TestUpstreamOfAnAuthority`). Missing: the ported tests, and holds and flow records using the same form.
 - [ ] **Deny wins, also in a race** (`TestEnforcedDenyFiltering`,
   `TestAllowAndDenySerialize`, `TestDeniedBetweenFilterAndHoldAdmission`,
   `TestDeniedConcurrentAllowRelease`,

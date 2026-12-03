@@ -51,6 +51,7 @@ func TestEveryBlockIsReportedOnce(t *testing.T) {
 		{"upstream down", http.MethodGet, "http://down.test:1/", http.StatusBadGateway, "", ""},
 		{"no allow for the request", http.MethodGet, "http://" + origin + "/other", http.StatusForbidden, requestNotAllowlisted, origin},
 		{"request deny", http.MethodGet, "http://" + origin + "/private", http.StatusForbidden, requestDenied, origin},
+		{"path no rule can match", http.MethodGet, "http://" + origin + "/public/%2e%2e/public", http.StatusForbidden, requestInvalidPath, origin},
 		{"no allow for the host", http.MethodGet, "http://unlisted.test/", http.StatusForbidden, notAllowlisted, "unlisted.test:80"},
 		{"host deny", http.MethodGet, "http://denied.test/", http.StatusForbidden, denied, "denied.test:80"},
 		{"CONNECT without an allow", http.MethodConnect, "unlisted.test:443", http.StatusForbidden, notAllowlisted, "unlisted.test:443"},

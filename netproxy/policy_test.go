@@ -140,6 +140,32 @@ func TestRequestWithoutRequestRulesSkipsPathChecks(t *testing.T) {
 	require.Equal(t, decision{outcome: allowed}, p.request(origin, u))
 }
 
+// A missing allow can be fixed by adding a rule. A path no pattern can match
+// cannot, so the two must not share a code.
+func TestUncheckablePathHasItsOwnCode(t *testing.T) {
+	p, origin := testPolicy(t, rule{paths: []string{"/**"}})
+	for path, want := range map[string]decision{
+		"/a/b":       {outcome: allowed},
+		"/a/../b":    blockedBy(requestInvalidPath),
+		"/a/%2e%2e":  blockedBy(requestInvalidPath),
+		"/a//b":      blockedBy(requestInvalidPath),
+		"/a/%2Fb":    blockedBy(requestInvalidPath),
+		"/a%00b":     blockedBy(requestInvalidPath),
+		"/a/./b":     blockedBy(requestInvalidPath),
+		"/a/..%2Fb":  blockedBy(requestInvalidPath),
+		"/a/..%5Cb":  blockedBy(requestInvalidPath),
+		"/a%2F..%2F": blockedBy(requestInvalidPath),
+	} {
+		u, err := url.ParseRequestURI(path)
+		require.NoError(t, err)
+		require.Equal(t, want, p.request(origin, u), path)
+	}
+	pathAllow, origin := testPolicy(t, rule{paths: []string{"/public"}})
+	u, err := url.ParseRequestURI("/other")
+	require.NoError(t, err)
+	require.Equal(t, blockedBy(requestNotAllowlisted), pathAllow.request(origin, u))
+}
+
 func TestHostPortsCannotHaveRequestRules(t *testing.T) {
 	origin, err := parseAuthority("origin.test:443", "")
 	require.NoError(t, err)
