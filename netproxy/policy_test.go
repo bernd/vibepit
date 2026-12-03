@@ -81,27 +81,27 @@ func TestPolicyDecisions(t *testing.T) {
 		conn, request, alias, tunnelAlias decision
 	}{
 		{"no rules", nil,
-			block(hostNotAllowed), block(hostNotAllowed), decision{outcome: allowed}, decision{outcome: allowed}},
+			blockedBy(notAllowlisted), blockedBy(notAllowlisted), decision{outcome: allowed}, decision{outcome: allowed}},
 		{"host allow", []rule{{}},
 			decision{outcome: tunneled}, decision{outcome: allowed}, decision{outcome: allowed}, decision{outcome: allowed}},
 		{"path allow", []rule{{paths: []string{"/public"}}},
-			decision{outcome: inspected}, block(requestNotAllowed), decision{outcome: allowed}, decision{outcome: allowed}},
+			decision{outcome: inspected}, blockedBy(requestNotAllowlisted), decision{outcome: allowed}, decision{outcome: allowed}},
 		{"matching path allow", []rule{{paths: []string{"/private"}}},
 			decision{outcome: inspected}, decision{outcome: allowed}, decision{outcome: allowed}, decision{outcome: allowed}},
 		{"condition alone", []rule{{when: `request.path == "/private"`}},
 			decision{outcome: inspected}, decision{outcome: allowed}, decision{outcome: allowed}, decision{outcome: allowed}},
 		{"empty expansion admits nothing", []rule{{paths: []string{}}},
-			block(hostNotAllowed), block(hostNotAllowed), decision{outcome: allowed}, decision{outcome: allowed}},
+			blockedBy(notAllowlisted), blockedBy(notAllowlisted), decision{outcome: allowed}, decision{outcome: allowed}},
 		{"host deny alone", []rule{{deny: true}},
-			block(hostDenied), block(hostDenied), block(hostDenied), block(hostDenied)},
+			blockedBy(denied), blockedBy(denied), blockedBy(denied), blockedBy(denied)},
 		{"host deny wins over allows", []rule{{}, {paths: []string{"/private"}}, {deny: true}},
-			block(hostDenied), block(hostDenied), block(hostDenied), block(hostDenied)},
+			blockedBy(denied), blockedBy(denied), blockedBy(denied), blockedBy(denied)},
 		{"path deny alone", []rule{pathDeny},
-			block(hostNotAllowed), block(hostNotAllowed), decision{outcome: allowed}, block(requestDenied)},
+			blockedBy(notAllowlisted), blockedBy(notAllowlisted), decision{outcome: allowed}, blockedBy(requestDenied)},
 		{"path deny on host allow", []rule{{}, pathDeny},
-			decision{outcome: inspected}, block(requestDenied), decision{outcome: allowed}, block(requestDenied)},
+			decision{outcome: inspected}, blockedBy(requestDenied), decision{outcome: allowed}, blockedBy(requestDenied)},
 		{"path deny wins over path allow", []rule{pathDeny, {paths: []string{"/**"}}},
-			decision{outcome: inspected}, block(requestDenied), decision{outcome: allowed}, block(requestDenied)},
+			decision{outcome: inspected}, blockedBy(requestDenied), decision{outcome: allowed}, blockedBy(requestDenied)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, origin := testPolicy(t, tc.rules...)
@@ -121,9 +121,9 @@ func TestPolicyMatchesHostAndPort(t *testing.T) {
 	for target, want := range map[string]decision{
 		"origin.test:443":  {outcome: tunneled},
 		"ORIGIN.test:443":  {outcome: tunneled},
-		"origin.test:8443": block(hostDenied),
-		"origin.test:80":   block(hostNotAllowed),
-		"other.test:443":   block(hostNotAllowed),
+		"origin.test:8443": blockedBy(denied),
+		"origin.test:80":   blockedBy(notAllowlisted),
+		"other.test:443":   blockedBy(notAllowlisted),
 	} {
 		a, err := parseAuthority(target, "")
 		require.NoError(t, err)

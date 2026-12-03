@@ -227,9 +227,9 @@ func TestDialSourcesAndCIDRs(t *testing.T) {
 			require.Equal(t, tc.kind, up.kind)
 			got, err := d.candidates(t.Context(), up, inspected)
 			if tc.code != "" {
-				var block *dialBlock
-				require.ErrorAs(t, err, &block)
-				require.Equal(t, tc.code, block.code)
+				var blocked *block
+				require.ErrorAs(t, err, &blocked)
+				require.Equal(t, tc.code, string(blocked.code))
 				require.Empty(t, got)
 				return
 			}
@@ -376,9 +376,9 @@ func TestLookupTimeoutIsABlock(t *testing.T) {
 		})})
 		require.NoError(t, err)
 		_, err = d.dial(t.Context(), testUpstream(t, d, "origin.test:443"), inspected)
-		var blocked *dialBlock
+		var blocked *block
 		require.ErrorAs(t, err, &blocked)
-		require.Equal(t, "resolution_failed", blocked.code)
+		require.Equal(t, resolutionFailed, blocked.code)
 	})
 }
 

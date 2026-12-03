@@ -357,7 +357,7 @@ func TestTunnelHandshakeDeadlines(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 			<-done
-			require.Equal(t, "tunnel_invalid_handshake", h.blocked.Code)
+			require.Equal(t, tunnelInvalidHandshake, h.blocked.code)
 		})
 	}
 
@@ -382,7 +382,7 @@ func TestTunnelHandshakeDeadlines(t *testing.T) {
 			}
 			require.NoError(t, client.Close())
 			<-done
-			require.Empty(t, h.blocked.Code)
+			require.Empty(t, h.blocked.code)
 		})
 	})
 }

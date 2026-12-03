@@ -45,21 +45,12 @@ const (
 	inspected
 )
 
-type blockCode string
-
-const (
-	hostNotAllowed    blockCode = "host_not_allowed"
-	hostDenied        blockCode = "host_denied"
-	requestNotAllowed blockCode = "request_not_allowed"
-	requestDenied     blockCode = "request_denied"
-)
-
 type decision struct {
 	outcome outcome
 	code    blockCode // Why, when the outcome is blocked.
 }
 
-func block(code blockCode) decision { return decision{code: code} }
+func blockedBy(code blockCode) decision { return decision{code: code} }
 
 type listedRule struct {
 	authority authority
@@ -79,14 +70,14 @@ func (h hostRules) hostBlock() blockCode {
 	admitted := false
 	for _, r := range h {
 		if r.deny && !r.isRequestRule() {
-			return hostDenied
+			return denied
 		}
 		if !r.deny && (r.paths == nil || len(r.paths) > 0) {
 			admitted = true
 		}
 	}
 	if !admitted {
-		return hostNotAllowed
+		return notAllowlisted
 	}
 	return ""
 }
@@ -105,7 +96,7 @@ func (h hostRules) requiresInspection() bool {
 func (p *policy) connection(a authority) decision {
 	h := p.hosts[a]
 	if code := h.hostBlock(); code != "" {
-		return block(code)
+		return blockedBy(code)
 	}
 	if h.requiresInspection() {
 		return decision{outcome: inspected}
@@ -118,7 +109,7 @@ func (p *policy) connection(a authority) decision {
 func (p *policy) request(a authority, u *url.URL) decision {
 	h := p.hosts[a]
 	if code := h.hostBlock(); code != "" {
-		return block(code)
+		return blockedBy(code)
 	}
 	// Paths are normalized only where a decision depends on one. Other
 	// requests are forwarded as they came.
@@ -127,7 +118,7 @@ func (p *policy) request(a authority, u *url.URL) decision {
 	}
 	paths, ok := pathInterpretations(u)
 	if !ok {
-		return block(requestNotAllowed)
+		return blockedBy(requestNotAllowlisted)
 	}
 	matched := false
 	for _, rule := range h {
@@ -135,7 +126,7 @@ func (p *policy) request(a authority, u *url.URL) decision {
 		for _, path := range paths {
 			if rule.matches(path) {
 				if rule.deny {
-					return block(requestDenied)
+					return blockedBy(requestDenied)
 				}
 			} else {
 				allMatch = false
@@ -146,7 +137,7 @@ func (p *policy) request(a authority, u *url.URL) decision {
 		}
 	}
 	if !matched {
-		return block(requestNotAllowed)
+		return blockedBy(requestNotAllowlisted)
 	}
 	return decision{outcome: allowed}
 }
@@ -161,12 +152,12 @@ func (p *policy) alias(a authority, conn outcome) decision {
 			continue
 		}
 		if !r.isRequestRule() {
-			return block(hostDenied)
+			return blockedBy(denied)
 		}
 		requestDeny = true
 	}
 	if requestDeny && conn == tunneled {
-		return block(requestDenied)
+		return blockedBy(requestDenied)
 	}
 	return decision{outcome: allowed}
 }

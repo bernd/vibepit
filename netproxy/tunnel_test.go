@@ -16,6 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The tunnel tests state a block as the strings a flow record will carry.
+type tunnelBlock struct {
+	Authority  string
+	ServerName string
+	Code       string
+}
+
 func wholeHostProxy(t *testing.T, host, addr string, report func(tunnelBlock)) (*httptest.Server, string) {
 	t.Helper()
 	pinned := netip.MustParseAddrPort(addr)
@@ -24,7 +31,11 @@ func wholeHostProxy(t *testing.T, host, addr string, report func(tunnelBlock)) (
 		authority: authority, rules: []rule{{}},
 	}}, nil, nil)
 	require.NoError(t, err)
-	proxy.onTunnelBlock = report
+	if report != nil {
+		proxy.onTunnelBlock = func(b block) {
+			report(tunnelBlock{Authority: b.authority.String(), ServerName: b.serverName, Code: string(b.code)})
+		}
+	}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
 	t.Cleanup(proxy.closeIdleConnections)

@@ -92,14 +92,10 @@ func checkedPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-type dialBlock struct{ code, reason string }
-
-func (e *dialBlock) Error() string { return e.reason }
-
 func writeUpstreamError(w http.ResponseWriter, _ *http.Request, err error) {
-	var block *dialBlock
-	if errors.As(err, &block) {
-		http.Error(w, block.reason, http.StatusForbidden)
+	var blocked *block
+	if errors.As(err, &blocked) {
+		http.Error(w, blocked.reason, http.StatusForbidden)
 		return
 	}
 	http.Error(w, "upstream unavailable", http.StatusBadGateway)
@@ -170,16 +166,16 @@ func (d *upstreamDialer) candidates(ctx context.Context, up upstream, conn outco
 		return nil, ctx.Err()
 	}
 	if err != nil || len(answer.Addresses) == 0 {
-		return nil, &dialBlock{"resolution_failed", "IPv4 resolution failed for " + host}
+		return nil, &block{code: resolutionFailed, authority: up.authority, reason: "IPv4 resolution failed for " + host}
 	}
 	for _, alias := range answer.Aliases {
 		name, err := canonicalDNSName(alias)
 		if err != nil {
-			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
+			return nil, &block{code: resolutionFailed, authority: up.authority, reason: "invalid alias in resolution for " + host}
 		}
 		key, err := parseAuthority(net.JoinHostPort(name, up.authority.port), "")
 		if err != nil {
-			return nil, &dialBlock{"resolution_failed", "invalid alias in resolution for " + host}
+			return nil, &block{code: resolutionFailed, authority: up.authority, reason: "invalid alias in resolution for " + host}
 		}
 		if d.alias == nil {
 			continue
@@ -187,9 +183,9 @@ func (d *upstreamDialer) candidates(ctx context.Context, up upstream, conn outco
 		switch d.alias(key, conn).code {
 		case "":
 		case requestDenied:
-			return nil, &dialBlock{"denied", "alias of domain with request deny " + name + "; configure request inspection on " + host}
+			return nil, &block{code: denied, authority: up.authority, reason: "alias of domain with request deny " + name + "; configure request inspection on " + host}
 		default:
-			return nil, &dialBlock{"denied", "alias of denied domain " + name}
+			return nil, &block{code: denied, authority: up.authority, reason: "alias of denied domain " + name}
 		}
 	}
 	return d.checked(up, answer.Addresses)
@@ -201,11 +197,11 @@ func (d *upstreamDialer) checked(up upstream, addresses []netip.Addr) ([]netip.A
 	for _, address := range addresses {
 		ip := address.Unmap()
 		if !ip.Is4() {
-			return nil, &dialBlock{"resolution_failed", "expected IPv4 address for " + up.authority.host}
+			return nil, &block{code: resolutionFailed, authority: up.authority, reason: "expected IPv4 address for " + up.authority.host}
 		}
 		contains := func(p netip.Prefix) bool { return p.Contains(ip) }
 		if ip.IsUnspecified() || (!slices.ContainsFunc(d.config.allowCIDRs, contains) && slices.ContainsFunc(d.config.blockCIDRs, contains)) {
-			return nil, &dialBlock{"blocked_cidr", "blocked IP address " + ip.String()}
+			return nil, &block{code: blockedCIDR, authority: up.authority, reason: "blocked IP address " + ip.String()}
 		}
 		checked = append(checked, ip)
 	}

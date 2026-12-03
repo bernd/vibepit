@@ -12,13 +12,6 @@ import (
 	"time"
 )
 
-// The flow stream can consume this outcome without retaining handshake bytes.
-type tunnelBlock struct {
-	Authority  string
-	ServerName string
-	Code       string
-}
-
 func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority) {
 	reach, err := p.dialer.upstream(a)
 	if err != nil {
@@ -43,8 +36,8 @@ func (p *proxy) serveTunnel(w http.ResponseWriter, r *http.Request, a authority)
 	}
 	h := tunnelHandshake{client: client, up: up, host: a.host, replies: make(chan helloReply, 2)}
 	relayTunnel(client, up, h.fromClient, h.fromServer)
-	if h.blocked.Code != "" && p.onTunnelBlock != nil {
-		h.blocked.Authority = a.String()
+	if h.blocked.code != "" && p.onTunnelBlock != nil {
+		h.blocked.authority = a
 		p.onTunnelBlock(h.blocked)
 	}
 }
@@ -62,7 +55,7 @@ type tunnelHandshake struct {
 	host       string
 	armed      atomic.Bool
 	replies    chan helloReply
-	blocked    tunnelBlock // Read only after the client direction returns.
+	blocked    block // Read only after the client direction returns.
 }
 
 // Each handshake reader owns its direction until it switches to raw relay.
@@ -89,15 +82,16 @@ func relayBytes(dst io.Writer, src io.Reader) error {
 	return err
 }
 
+// The block keeps the name the client asked for and none of its handshake
+// bytes, so whoever is told of it holds nothing from the connection.
 func (h *tunnelHandshake) block(name string, err error) error {
-	code := "tunnel_invalid_handshake"
+	h.blocked = block{code: tunnelInvalidHandshake, reason: "invalid TLS handshake in tunnel", serverName: name}
 	switch {
 	case errors.Is(err, errECH):
-		code = "tunnel_encrypted_client_hello"
+		h.blocked.code, h.blocked.reason = tunnelEncryptedClientHello, "encrypted ClientHello in tunnel"
 	case errors.Is(err, errServerName):
-		code = "tunnel_server_name"
+		h.blocked.code, h.blocked.reason = tunnelServerName, "TLS server name differs from CONNECT host"
 	}
-	h.blocked = tunnelBlock{ServerName: name, Code: code}
 	return errHandshake // A truncated hello must close both directions, even on clean EOF.
 }
 

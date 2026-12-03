@@ -23,7 +23,7 @@ type proxy struct {
 	policy        *policy
 	dialer        *upstreamDialer
 	roots         *x509.CertPool
-	onTunnelBlock func(tunnelBlock)
+	onTunnelBlock func(block)
 
 	mu         sync.Mutex
 	transports map[authority]*http.Transport
@@ -177,7 +177,7 @@ func (p *proxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) 
 func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, scheme string) {
 	if d := p.policy.request(a, r.URL); d.outcome == blocked {
 		reason := "request blocked by policy"
-		if d.code == hostNotAllowed || d.code == hostDenied {
+		if d.code == notAllowlisted || d.code == denied {
 			reason = "origin is not allowed"
 		}
 		http.Error(w, reason, http.StatusForbidden)
