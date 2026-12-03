@@ -99,6 +99,7 @@
     - "release-assets.githubusercontent.com:443"
     - "patch-diff.githubusercontent.com:443"
     - "docs.github.com:443"
+    - "results-receiver.actions.githubusercontent.com:443"
 
 - name: "vcs-other"
   group: "Infrastructure"
