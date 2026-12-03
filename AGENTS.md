@@ -290,6 +290,29 @@ Releases are driven by Make targets:
 - `make release-archive` creates tarballs and checksums.
 - `make release-publish` creates a draft prerelease on GitHub.
 
+## Design Records
+
+Do not add specs or implementation plans under `docs/superpowers/`. The files
+there are history. Do not treat them as current, and do not write new ones in
+that style. What lasts from a piece of design work goes here:
+
+- **Glossary:** `CONTEXT-MAP.md` lists the contexts. Use the terms in a
+  context's `CONTEXT.md` (today `netproxy/CONTEXT.md`) and add a term when
+  one is settled.
+- **Decisions:** ADRs in `docs/adr/` for vibepit and `netproxy/docs/adr/` for
+  the proxy module. Write one only for a decision that is hard to reverse,
+  surprising without context, and the result of a real trade-off. Read them
+  before changing what they cover.
+- **Behaviour:** tests. A list of behaviour still to pin is a checklist, such
+  as `netproxy/docs/acceptance.md`, ticked off as tests land.
+- **Order of work:** when multi-step work needs a committed plan, a short
+  milestone list such as `netproxy/docs/roadmap.md`.
+- **Usage:** the user docs under `docs/content/`.
+
+The one design still in use is
+`docs/superpowers/specs/2026-11-17-mitm-inspection-design.md`. It is being
+taken apart as `netproxy` is built; `netproxy/docs/roadmap.md` says how.
+
 ## Documentation (`docs/`)
 
 MkDocs-based documentation site with content under `docs/content/`. Build and

@@ -4,11 +4,22 @@ The order in which the [inspection design](../../docs/superpowers/specs/2026-11-
 
 Built so far: request path rules through every request form, the tunnel server-name check, the per-dial alias and CIDR checks, and leaf issuance from an inspection CA the embedder supplies.
 
+## How this work is documented
+
+The design is a build document, not a reference, and it shrinks as the work lands. When a milestone is built:
+
+1. Tick its items in the [acceptance checklist](./acceptance.md), naming the tests that pin them.
+2. Delete the design sections it built, in the same change. By then the behaviour is in tests and the reasoning in an ADR or a code comment.
+3. Record a decision as an ADR only if it is hard to reverse, surprising without context, and the result of a real trade-off: in [`adr/`](./adr/) for the module, in the root `docs/adr/` for vibepit.
+4. Add terms that got settled to [`CONTEXT.md`](../CONTEXT.md).
+
+At the cutover, write the user docs under `docs/content/` from what is left of the design (rule model, secrets, audit mode, threat model, upgrade notes), then delete the design. Git history keeps it.
+
 ## netproxy
 
 1. **Policy and rule model.** Host admission next to request authorization in one policy type, methods, the full `when` environment, sets as concrete patterns, rule IDs and origins. Checklist items: path normalization, `when` ambiguity, body cap, header conditions on outbound headers, `request.git`, `request.graphql.queryOnly`, deny wins.
 2. **Holds, event stream, and control API.** Kinds, targets, flow records, the snapshot-then-changes stream with `replay-end`, `/decisions`, the rules endpoint, the Go API under the HTTP handler. Every ported suite needs these. Checklist items: event stream, generic protocol, holds per kind, `tail`, target eviction, status section, parent flows, policy changes and open connections, `Close`.
-3. **DNS and `host-port`.** The DNS server, the static name table, host rewrites. Checklist items: resolver, `host-port`, dial refusals, and the suites ported from `proxy/`.
+3. **DNS and `host-port`.** The DNS server, the static name table, host rewrites. Checklist items: resolver, `host-port`, dial blocks, and the suites ported from `proxy/`.
 4. **Secrets and request scanners.** Service definitions, placeholders, injection, the placeholder scanner, redaction. Checklist items: active secrets, placeholder scope, injection, public registries, placeholder templates, overlap warnings, restart without values.
 5. **Audit mode and telemetry.** Checklist items: audit exclusions, failed client handshakes, telemetry.
 6. **goproxy edge cases.** Every item of "Edge cases from goproxy's history" has a test, under the race detector.
