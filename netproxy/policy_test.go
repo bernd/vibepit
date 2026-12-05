@@ -2,6 +2,7 @@ package netproxy
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,9 +44,34 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 	}
 }
 
+// Three nested passes over 100 elements cost far more than the limit, and
+// the condition is true for every one of them.
+func TestConditionOverCostLimitFailsClosed(t *testing.T) {
+	list := "[" + strings.TrimSuffix(strings.Repeat("0,", 100), ",") + "]"
+	costly := list + ".all(a, " + list + ".all(b, " + list + ".all(c, a == b && b == c)))"
+	u, err := url.ParseRequestURI("/")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name  string
+		rules []rule
+		want  decision
+	}{
+		{"cheap allow matches", []rule{{when: list + ".all(a, a == 0)"}}, decision{outcome: allowed}},
+		{"allow does not match", []rule{{when: costly}}, blockedBy(requestNotAllowlisted)},
+		{"deny matches", []rule{{}, {deny: true, when: "!" + costly}}, blockedBy(requestDenied)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, origin := testPolicy(t, tc.rules...)
+			require.Equal(t, tc.want, p.request(origin, u))
+		})
+	}
+}
+
 func TestInvalidPolicyFailsToLoad(t *testing.T) {
 	for _, invalid := range []rule{
 		{when: "request.path"}, {when: "request.missing == 1"},
+		{when: `request.path == "` + strings.Repeat("a", maxConditionLength) + `"`},
 		{paths: []string{"relative"}}, {paths: []string{"/a**b"}},
 	} {
 		invalid.host = "origin.test:443"

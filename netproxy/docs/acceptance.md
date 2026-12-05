@@ -70,9 +70,18 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   deny on a name, a request to an alias of it is blocked even though an
   upstream connection to that server was still pooled.
   - Partly: a replaced policy decides the next request and the next dial, aliases included (`TestReplacedPolicyReachesTheDialer`). Missing: a way to change the policy at runtime, closing open tunnels, and replacing pooled upstream connections.
-- [ ] `when` ambiguity: a repeated query parameter or header that a condition
-  references, a query string that doesn't parse cleanly, and a JSON body
-  with a duplicate key each make an allow not match and a deny match.
+- [ ] `when` ambiguity: a repeated query parameter or header whose value a
+  condition reads, a query string that doesn't parse cleanly, and a JSON
+  body with a duplicate key each make an allow not match and a deny match.
+  A presence test on a repeated name is true.
+- [ ] `when` missing values: a missing parameter, header, or JSON key is an
+  evaluation error; header lookups ignore case and parameter lookups do
+  not; `request.json.count == 1` holds for `"count": 1`.
+- [ ] `when` absorbed errors: an error in one operand of `||` or `&&` does
+  not reach the result when the other operand decides it, in either order.
+- [x] `when` limits: a condition over the length cap fails to load, and one
+  over the cost limit makes an allow not match and a deny match.
+  - `TestInvalidPolicyFailsToLoad`, `TestConditionOverCostLimitFailsClosed`.
 - [ ] A client that rejects the inspection CA produces a failed-handshake flow
   record. In audit mode a host on the exclusion list is tunneled and its
   pinned client works; a host that rules terminate stays inspected; the

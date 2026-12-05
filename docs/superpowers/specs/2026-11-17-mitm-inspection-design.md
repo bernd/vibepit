@@ -27,7 +27,7 @@ in the sandbox.
 
 ## Goals
 
-- Request-level allow and deny rules (method, path, optional `expr`
+- Request-level allow and deny rules (method, path, optional CEL
   condition) on selected hosts.
 - Secret injection: values live on the host and in proxy memory only; the
   sandbox sees a placeholder.
@@ -115,7 +115,7 @@ In `netproxy`:
 - [Inspect only where a rule, secret, or audit mode needs it](../../../netproxy/docs/adr/0002-inspect-only-where-needed.md)
 - [Check the TLS server name on tunneled connections](../../../netproxy/docs/adr/0003-name-checked-tunnels.md)
 - [Match paths under two interpretations, and block instead of normalizing](../../../netproxy/docs/adr/0004-path-matching-two-interpretations.md)
-- [Use expr for rule conditions](../../../netproxy/docs/adr/0005-expr-for-conditions.md)
+- [Use CEL for rule conditions](../../../netproxy/docs/adr/0005-cel-for-conditions.md)
 - [Own no durable state; the embedder supplies what must last](../../../netproxy/docs/adr/0006-no-durable-state.md)
 - [Resolve once per dial and check every dial; IPv4 only](../../../netproxy/docs/adr/0007-check-every-dial.md)
 - [One protocol of kinds, targets, and flows over a snapshot-then-changes stream](../../../netproxy/docs/adr/0008-kinds-targets-flows-protocol.md)
@@ -355,7 +355,7 @@ allow-http:
   - host: api.github.com:443
     methods: read-only                # or a list: [GET, POST]
     paths: ["/repos/{my-repos}/**"]
-    when: 'request.param("ref") != ""'
+    when: '"ref" in request.params && request.params["ref"] != ""'
     secret: github                    # allow entries only
 deny-http:
   - host: api.github.com:443
@@ -433,31 +433,40 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   `read-write`.
 
 **`when` conditions.**
-- Conditions are written in `expr`: boolean expressions, no I/O, type-checked
-  at load. Before exposing config, verify the rest of the documented
-  expression environment and the collection examples against it.
-- Error behaviour is the proxy's, not the engine's: any evaluation error
-  makes an allow rule not match and a deny rule match. `expr` evaluates
-  `||` and `&&` left to right and stops early, so a condition that reads a
-  value which exists only for some requests must guard it on the left.
+- Conditions are written in CEL: boolean expressions, no I/O, type-checked
+  at load. The functions are the CEL standard library, with no extensions.
+  Before exposing config, verify the rest of the documented environment and
+  the collection examples against it.
+- Error behaviour is the proxy's: an evaluation error that reaches the
+  condition's result makes an allow rule not match and a deny rule match.
+  CEL's `||` and `&&` are commutative, so an error in one operand does not
+  reach the result when the other operand decides it.
+- A condition longer than 4096 bytes is rejected at load. Evaluation has a
+  cost limit; exceeding it is an evaluation error.
 - Environment: `request.method`, `request.host`, `request.port`,
-  `request.path`, `request.param(name)`, `request.header(name)`,
-  `request.json` (request body parsed as JSON, only when the expression
-  references it), `request.graphql.queryOnly`, `request.git.push`, and
-  `request.git.updates`.
+  `request.path`, `request.params` and `request.headers` (maps from name to
+  value), `request.json` (request body parsed as JSON, only when the
+  condition references it), `request.graphql.queryOnly`,
+  `request.git.push`, and `request.git.updates`.
+- A missing parameter, header, or JSON key is an evaluation error, not an
+  empty value. Test presence first: `"ref" in request.params`,
+  `has(request.json.role)`. Header names are looked up without regard to
+  case; parameter names are exact. JSON numbers are doubles, and a test pins
+  that `request.json.count == 1` holds for `"count": 1`.
 - A condition that references `request.path` is a path decision and follows
   the path rules above, even on a rule without `paths`: the request is
   blocked if either interpretation contains `.`, `..`, `//`, or NUL, and the
   condition is evaluated once per interpretation. An allow matches only if it
   is true for every interpretation; a deny matches if it is true for any.
-- `request.param(name)` and `request.header(name)` must be unambiguous.
+- A value read from `request.params` or `request.headers` must be
+  unambiguous.
   Upstreams disagree on which value they use when a name is repeated (the
   first, the last, or all joined). A request is ambiguous for a condition
-  when a parameter or header the condition references appears more than
-  once, or when the condition references a parameter and the query string
-  doesn't parse cleanly (for example `;` separators or invalid escapes). An
-  ambiguous request counts as an evaluation error: an allow rule does not
-  match; a deny rule matches.
+  when a parameter or header whose value the condition reads appears more
+  than once, or when the condition reads `request.params` and the query
+  string doesn't parse cleanly (for example `;` separators or invalid
+  escapes). Reading an ambiguous value is an evaluation error. A presence
+  test (`in`) on a repeated name is true: upstreams agree that it is there.
 - Header conditions read the outbound end-to-end headers after the proxy's
   hop-by-hop and forwarding-header cleanup. A reference to a header removed,
   rewritten, or synthesized by the proxy or its transport is an evaluation
@@ -498,15 +507,12 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   - On a request where `request.git.push` is false, referencing
     `request.git.updates` is an evaluation error. A push rule's condition
     therefore belongs on the rule for the receive-pack path. Elsewhere,
-    guard it on the left: `!request.git.push || ...` stops before the
-    reference, and the reverse order is an error on every non-push request.
-    A condition that references `request.git.updates` without
-    `request.git.push` before it is rejected at load.
+    pair it with the test: `!request.git.push || ...`, in either order.
   - The whole request gets one decision. Write allows with `all` and denies
-    with `any`, for example
-    `all(request.git.updates, !#.delete && #.ref startsWith "refs/heads/")`
+    with `exists`, for example
+    `request.git.updates.all(u, !u.delete && u.ref.startsWith("refs/heads/"))`
     to allow only creating and updating branches, or a deny with
-    `any(request.git.updates, #.ref == "refs/heads/main")` to keep
+    `request.git.updates.exists(u, u.ref == "refs/heads/main")` to keep
     the agent off `main`.
   - Force pushes can't be told apart from ordinary ones: whether an update
     fast-forwards depends on history the proxy doesn't have, and `old` is
@@ -641,7 +647,7 @@ not in project config):
   - `github-write` (`repos` required): git push, REST writes, LFS upload. No
     `/graphql`. Like Claude Code on the web's GitHub proxy, it only creates
     and updates branches: its push rule has
-    `when: all(request.git.updates, !#.delete && #.ref startsWith "refs/heads/")`,
+    `when: request.git.updates.all(u, !u.delete && u.ref.startsWith("refs/heads/"))`,
     so ref deletions and pushes to tags, notes, or any other ref namespace
     get a 403. Its REST rules hold the same line: no `DELETE` on
     `/repos/{repos}/git/refs/**`, creating refs (`POST

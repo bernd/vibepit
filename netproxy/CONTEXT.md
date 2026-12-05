@@ -66,6 +66,10 @@ _Avoid_: Credential grant, secret rule
 A rule that constrains the requests sent to a host, which makes connections to that host inspected.
 _Avoid_: Path rule, inspection rule
 
+**Condition**:
+A boolean expression on a request rule that must hold for the rule to match a request.
+_Avoid_: Expression, filter, `when` clause
+
 **Request scanner**:
 A check that looks at a request for signs of data leaving and can only alert or block, never allow.
 _Avoid_: Inspector, request inspector

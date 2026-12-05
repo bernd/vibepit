@@ -3,11 +3,22 @@ package netproxy
 import (
 	"fmt"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 
-	"github.com/expr-lang/expr"
-	"github.com/expr-lang/expr/vm"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/ext"
+)
+
+const (
+	// Conditions come from project config, which is untrusted until approved.
+	maxConditionLength = 4096
+	// Evaluation stops here with an error. A push with a full command list
+	// costs a condition over its updates a few thousand.
+	conditionCostLimit = 100_000
 )
 
 // A rule allows or denies a host. One with paths or a condition is a request
@@ -19,18 +30,21 @@ type rule struct {
 	when  string
 }
 
-type pathRequest struct {
-	Path string `expr:"path"`
+type conditionRequest struct {
+	Path string `cel:"path"`
 }
 
-type conditionEnv struct {
-	Request pathRequest `expr:"request"`
-}
+var conditionEnv = sync.OnceValues(func() (*cel.Env, error) {
+	return cel.NewEnv(
+		ext.NativeTypes(reflect.TypeFor[conditionRequest](), ext.ParseStructTags(true)),
+		cel.Variable("request", cel.ObjectType("netproxy.conditionRequest")),
+	)
+})
 
 type compiledRule struct {
 	deny  bool
 	paths []*regexp.Regexp
-	when  *vm.Program
+	when  cel.Program
 }
 
 // hostRules are the rules for one authority. Allows add up; any deny wins.
@@ -199,13 +213,31 @@ func compileRule(rule rule) (compiledRule, error) {
 		cr.paths = append(cr.paths, re)
 	}
 	if rule.when != "" {
-		prog, err := expr.Compile(rule.when, expr.Env(conditionEnv{}), expr.AsBool(), expr.WarnOnAny(), expr.DisableAllBuiltins())
+		prog, err := compileCondition(rule.when)
 		if err != nil {
 			return compiledRule{}, fmt.Errorf("when: %w", err)
 		}
 		cr.when = prog
 	}
 	return cr, nil
+}
+
+func compileCondition(source string) (cel.Program, error) {
+	if len(source) > maxConditionLength {
+		return nil, fmt.Errorf("longer than %d bytes", maxConditionLength)
+	}
+	env, err := conditionEnv()
+	if err != nil {
+		return nil, err
+	}
+	ast, issues := env.Compile(source)
+	if err := issues.Err(); err != nil {
+		return nil, err
+	}
+	if !ast.OutputType().IsExactType(cel.BoolType) {
+		return nil, fmt.Errorf("result is %s, not bool", ast.OutputType())
+	}
+	return env.Program(ast, cel.CostLimit(conditionCostLimit))
 }
 
 func compilePath(pattern string, deny bool) (*regexp.Regexp, error) {
@@ -290,9 +322,11 @@ func (r compiledRule) matches(path string) bool {
 	if !matched || r.when == nil {
 		return matched
 	}
-	value, err := expr.Run(r.when, conditionEnv{Request: pathRequest{Path: path}})
+	// An error that reaches the result fails closed: an allow does not match
+	// and a deny does.
+	value, _, err := r.when.Eval(map[string]any{"request": conditionRequest{Path: path}})
 	if err != nil {
 		return r.deny
 	}
-	return value == true
+	return value == types.True
 }
