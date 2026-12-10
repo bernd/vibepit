@@ -59,7 +59,7 @@ func PathsCommand() *cli.Command {
 }
 
 // pathEntries takes the project root as a function so that printing a path
-// which doesn't depend on it skips the git call that finds it.
+// which doesn't depend on it skips the directory walk that finds it.
 func pathEntries(projectRoot func() (string, error)) []pathEntry {
 	fixed := func(p string) func() (string, error) {
 		return func() (string, error) { return p, nil }

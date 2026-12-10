@@ -56,10 +56,13 @@ $EDITOR "$(vibepit paths global-config)"
 
 ## Project config
 
-`.vibepit/network.yaml` lives in the project root, which is the root of the
-Git repository that contains the project directory, or the directory itself
-outside a repository. The preset selector writes it on the first run, and
-`allow-http`, `allow-dns`, `deny-http`, and `deny-dns` add entries to it.
+`.vibepit/network.yaml` lives in the project root. The project root is the
+nearest directory, from the project directory upwards, that holds a `.git`
+entry. If there is none, or another user owns the `.git` entry, the project
+root is the project directory itself. Inside a Git repository the project
+root is the repository root. The preset selector writes the file on the first
+run, and `allow-http`, `allow-dns`, `deny-http`, and `deny-dns` add entries
+to it.
 [Configure Network Presets](../how-to/configure-presets.md) covers the format.
 
 Inside the sandbox, Vibepit mounts an empty read-only directory over

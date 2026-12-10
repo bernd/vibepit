@@ -6,10 +6,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/bernd/vibepit/proxy"
 	units "github.com/docker/go-units"
@@ -270,17 +270,63 @@ func dedup(slices ...[]string) []string {
 	return result
 }
 
-// FindProjectRoot returns the Git repository root for the given path, or the
-// path itself if it is not inside a Git repository.
+// FindProjectRoot returns the root of the project that path belongs to: the
+// nearest directory, from path upwards, that holds a ".git" entry the
+// current user owns. Without one it is path itself. Every result that exists
+// has its symlinks resolved; a path that doesn't exist comes back as given.
+//
+// The sandbox can write the project's .git/config, whose core.worktree
+// "git rev-parse --show-toplevel" would obey, so this reads directory
+// entries only and no git configuration.
 func FindProjectRoot(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
-	if out, err := exec.Command("git", "-C", abs, "rev-parse", "--show-toplevel").Output(); err == nil {
-		if root := strings.TrimSpace(string(out)); root != "" {
-			return root, nil
-		}
+	// Sessions are matched by the physical path, so every result is
+	// physical whether or not a marker exists: a .git added later must
+	// not move the session.
+	start, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		// A missing path is not a project, and the caller reports it.
+		// Walking up would silently pick a parent project instead.
+		return abs, nil
 	}
-	return abs, nil
+	uid := os.Geteuid()
+	for dir := start; ; {
+		switch gitMarker(dir, uid) {
+		case markerOwned:
+			return dir, nil
+		case markerForeign:
+			// As git's safe.directory check: a .git planted in a shared
+			// parent such as /tmp must not mount that parent.
+			return start, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return start, nil
+		}
+		dir = parent
+	}
+}
+
+type markerKind int
+
+const (
+	markerNone markerKind = iota
+	markerOwned
+	markerForeign
+)
+
+// gitMarker reports whether dir holds a ".git" entry and whether uid owns
+// it.
+func gitMarker(dir string, uid int) markerKind {
+	fi, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil {
+		return markerNone
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != uid {
+		return markerForeign
+	}
+	return markerOwned
 }

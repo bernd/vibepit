@@ -65,7 +65,7 @@ type infraOptions struct {
 }
 
 // resolveProjectRoot determines the project root from the first CLI argument
-// or the current working directory, then finds the Git root if available.
+// or the current working directory, then finds the enclosing project root.
 func resolveProjectRoot(cmd *cli.Command) (string, error) {
 	projectRoot := cmd.Args().First()
 	if projectRoot == "" {
@@ -74,10 +74,6 @@ func resolveProjectRoot(cmd *cli.Command) (string, error) {
 			return "", err
 		}
 		projectRoot = wd
-	}
-	projectRoot, err := filepath.Abs(projectRoot)
-	if err != nil {
-		return "", err
 	}
 	return config.FindProjectRoot(projectRoot)
 }
@@ -187,7 +183,13 @@ func resolveProjectAndUser(cmd *cli.Command) (string, *userInfo, error) {
 		return "", nil, err
 	}
 
-	if projectRoot == u.HomeDir {
+	// FindProjectRoot resolves symlinks, so compare against the physical
+	// home, or a symlinked home directory (/home -> /var/home) passes.
+	physicalHome, err := filepath.EvalSymlinks(u.HomeDir)
+	if err != nil {
+		physicalHome = u.HomeDir
+	}
+	if projectRoot == physicalHome {
 		return "", nil, fmt.Errorf("refusing to run in your home directory — point me to a project folder")
 	}
 
