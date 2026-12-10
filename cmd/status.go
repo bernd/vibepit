@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/bernd/vibepit/config"
 	ctr "github.com/bernd/vibepit/container"
 	"github.com/bernd/vibepit/tui"
 	units "github.com/docker/go-units"
@@ -43,7 +44,14 @@ func StatusAction(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	isVerbose := cmd.Bool(statusVerboseFlag)
-	projectRoot, _ := resolveProjectRoot(cmd)
+	// Other sessions are still worth listing if this fails, as it does in
+	// a working directory that was removed.
+	var projectRoot string
+	if start, err := projectStart(cmd); err != nil {
+		tui.Warn("%v", err)
+	} else if projectRoot, err = lookupProjectRoot(ctx, client, start, false); err != nil {
+		tui.Warn("%v", err)
+	}
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(tui.ColorField)
 	warnStyle := lipgloss.NewStyle().Bold(true).Foreground(tui.ColorOrange)
 
@@ -56,10 +64,10 @@ func StatusAction(ctx context.Context, cmd *cli.Command) error {
 	var otherSessions []ctr.ProxySession
 
 	for _, session := range sessions {
-		if session.ProjectDir == projectRoot {
+		if session.Project.Matches(projectRoot) {
 			fmt.Println(headerStyle.Render("This project:"))
 			hasProjectSession = true
-			if err := printSessionStatus(ctx, client, session.SessionID, projectRoot, isVerbose); err != nil {
+			if err := printSessionStatus(ctx, client, session.SessionID, session.ProjectDir, isVerbose); err != nil {
 				return err
 			}
 		} else {
@@ -67,8 +75,8 @@ func StatusAction(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	if len(otherSessions) > 0 {
-		isHome := os.Getenv("HOME") == projectRoot
-		if !hasProjectSession && !isHome {
+		isHome := config.SameDir(projectRoot, os.Getenv("HOME"))
+		if !hasProjectSession && !isHome && projectRoot != "" {
 			fmt.Println(warnStyle.Render("No active session for " + projectRoot))
 		}
 		if !isHome {

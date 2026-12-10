@@ -22,16 +22,16 @@ func RunCommand() *cli.Command {
 func RunAction(ctx context.Context, cmd *cli.Command) error {
 	tui.PrintHeader()
 
-	projectRoot, u, err := resolveProjectAndUser(cmd)
-	if err != nil {
-		return err
-	}
-
 	client, err := ctr.NewClient(ctr.WithDebug(cmd.Bool(debugFlag)))
 	if err != nil {
 		return err
 	}
 	defer client.Close()
+
+	projectRoot, u, err := resolveProjectAndUser(ctx, cmd, client)
+	if err != nil {
+		return err
+	}
 
 	existing, err := client.FindRunningSession(ctx, projectRoot)
 	if err != nil {
@@ -40,13 +40,13 @@ func RunAction(ctx context.Context, cmd *cli.Command) error {
 	if existing != nil {
 		warnIgnoredSandboxFlags(cmd)
 		prompter, err := startBlockPrompter(ctx, cmd, func() (*SessionInfo, error) {
-			return sessionInfoForRunning(ctx, client, existing.SessionID, projectRoot)
+			return sessionInfoForRunning(ctx, client, existing.SessionID, existing.ProjectDir)
 		})
 		if err != nil {
 			return err
 		}
 		defer prompter.stop()
-		tui.Status("Attaching", "to running session in %s", projectRoot)
+		tui.Status("Attaching", "to running session in %s", existing.ProjectDir)
 		err = client.ExecSession(ctx, existing.ContainerID, prompter.hooks)
 		prompter.stop()
 		prompter.report()

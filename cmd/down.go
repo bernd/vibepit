@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 
 	ctr "github.com/bernd/vibepit/container"
 	"github.com/bernd/vibepit/tui"
@@ -25,33 +26,9 @@ func DownAction(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer client.Close() //nolint:errcheck
 
-	projectRoot, err := resolveProjectRoot(cmd)
+	sessionID, containers, err := downSession(ctx, client, cmd)
 	if err != nil {
 		return err
-	}
-
-	// Try sandbox first, fall back to any session container (handles
-	// partial failures where sandbox crashed but proxy is still running).
-	var sessionID string
-	session, err := client.FindRunningSession(ctx, projectRoot)
-	if err != nil {
-		return err
-	}
-	if session != nil {
-		sessionID = session.SessionID
-	} else {
-		sessionID, err = client.FindAnySessionContainer(ctx, projectRoot)
-		if err != nil {
-			return err
-		}
-		if sessionID == "" {
-			return fmt.Errorf("no running session found for %s", projectRoot)
-		}
-	}
-
-	containers, err := client.SessionContainers(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("find session containers: %w", err)
 	}
 
 	var containersFailed bool
@@ -82,4 +59,52 @@ func DownAction(ctx context.Context, cmd *cli.Command) error {
 
 	tui.Status("Stopped", "session %s", sessionID)
 	return nil
+}
+
+// downSession finds the session that the argument, or without one the
+// current directory, names, and its containers. The argument is a project
+// path or a session ID: a session whose project directory was removed can't
+// be found by path.
+func downSession(ctx context.Context, client *ctr.Client, cmd *cli.Command) (string, []ctr.SessionContainer, error) {
+	if arg := cmd.Args().First(); arg != "" {
+		if containers, err := client.SessionContainers(ctx, arg); err == nil && len(containers) > 0 {
+			return arg, containers, nil
+		}
+	}
+	start, err := projectStart(cmd)
+	if err != nil {
+		return "", nil, err
+	}
+	projectRoot, err := lookupProjectRoot(ctx, client, start, false)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// A running sandbox comes first: leftovers of an earlier session for
+	// the same directory must not be picked over the live one. Otherwise
+	// any container counts: after a crash the proxy may be all that is left.
+	var sessionID string
+	running, err := client.FindRunningSession(ctx, projectRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	if running != nil {
+		sessionID = running.SessionID
+	} else if sessionID, err = client.FindAnySessionContainer(ctx, projectRoot); err != nil {
+		return "", nil, err
+	}
+	if sessionID == "" {
+		// Only an argument can name a missing directory, and it may
+		// have been meant as a session ID.
+		if _, statErr := os.Stat(projectRoot); os.IsNotExist(statErr) {
+			return "", nil, fmt.Errorf("no session with ID %q, and no running session for %s, which does not exist — "+
+				"'vibepit status' shows the session IDs", cmd.Args().First(), projectRoot)
+		}
+		return "", nil, fmt.Errorf("no running session found for %s", projectRoot)
+	}
+	containers, err := client.SessionContainers(ctx, sessionID)
+	if err != nil {
+		return "", nil, fmt.Errorf("find session containers: %w", err)
+	}
+	return sessionID, containers, nil
 }

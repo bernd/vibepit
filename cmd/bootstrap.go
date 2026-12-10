@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -64,22 +65,49 @@ type infraOptions struct {
 	Daemon bool // enables SSH forwarding and daemon-mode proxy settings
 }
 
-// resolveProjectRoot determines the project root from the first CLI argument
-// or the current working directory, then finds the Git root if available.
-func resolveProjectRoot(cmd *cli.Command) (string, error) {
-	projectRoot := cmd.Args().First()
-	if projectRoot == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		projectRoot = wd
+// projectStart returns the path the project root lookup starts at: the first
+// CLI argument, or the current working directory.
+func projectStart(cmd *cli.Command) (string, error) {
+	if arg := cmd.Args().First(); arg != "" {
+		return arg, nil
 	}
-	projectRoot, err := filepath.Abs(projectRoot)
-	if err != nil {
+	return os.Getwd()
+}
+
+// lookupProjectRoot finds the project root for a command that looks for an
+// existing session. A sandbox can make git's answer untrustworthy while its
+// session runs, and the session must stay reachable then, so in that case
+// the root is the nearest directory from start upwards that has a session.
+// With runningOnly, only sessions with a running sandbox count: a command
+// that needs one must not be pointed at what a crashed session left.
+func lookupProjectRoot(ctx context.Context, client *ctr.Client, start string, runningOnly bool) (string, error) {
+	root, err := config.FindProjectRoot(start)
+	if _, ok := errors.AsType[*config.UntrustedRootError](err); !ok {
+		return root, err
+	}
+	projects, listErr := client.SessionProjects(ctx, runningOnly)
+	if listErr != nil {
+		return "", listErr
+	}
+	dir, found := nearestSessionDir(start, projects)
+	if !found {
 		return "", err
 	}
-	return config.FindProjectRoot(projectRoot)
+	tui.Warn("%v; using the session for %s", err, dir)
+	return dir, nil
+}
+
+// nearestSessionDir returns the directory of the session in projects that
+// belongs to start or to its nearest ancestor.
+func nearestSessionDir(start string, projects []ctr.ProjectRef) (string, bool) {
+	for dir := range config.Ancestors(start) {
+		for _, project := range projects {
+			if project.Matches(dir) {
+				return project.Target(), true
+			}
+		}
+	}
+	return "", false
 }
 
 // containerTerm returns a TERM value suitable for the sandbox container.
@@ -168,18 +196,31 @@ func reportSandboxMemory(ctx context.Context, client *ctr.Client, containerID st
 
 // resolveProjectAndUser resolves the project root from the CLI arguments,
 // validates it, and returns the current user and container image name.
-func resolveProjectAndUser(cmd *cli.Command) (string, *userInfo, error) {
-	projectRoot, err := resolveProjectRoot(cmd)
+func resolveProjectAndUser(ctx context.Context, cmd *cli.Command, client *ctr.Client) (string, *userInfo, error) {
+	start, err := projectStart(cmd)
 	if err != nil {
 		return "", nil, err
 	}
+	// The root becomes the sandbox's read-write mount, so when git's answer
+	// can't be trusted no new session is started. A session that already
+	// runs here is still found, so that run can attach to it: that mounts
+	// nothing.
+	projectRoot, err := lookupProjectRoot(ctx, client, start, true)
+	if _, ok := errors.AsType[*config.UntrustedRootError](err); ok {
+		return "", nil, fmt.Errorf("refusing to start: %w", err)
+	} else if err != nil {
+		return "", nil, err
+	}
 
-	if _, err := os.Stat(projectRoot); os.IsNotExist(err) {
+	if fi, err := os.Stat(projectRoot); os.IsNotExist(err) {
 		return "", nil, fmt.Errorf("project folder %q does not exist", projectRoot)
 	} else if os.IsPermission(err) {
 		return "", nil, fmt.Errorf("can't access project folder %q: %w", projectRoot, err)
 	} else if err != nil {
 		return "", nil, fmt.Errorf("couldn't stat project folder %q: %w", projectRoot, err)
+	} else if !fi.IsDir() {
+		// Git has no answer for a file, so its path came back as the root.
+		return "", nil, fmt.Errorf("project folder %q is not a directory", projectRoot)
 	}
 
 	u, err := currentUserInfo()
@@ -187,8 +228,8 @@ func resolveProjectAndUser(cmd *cli.Command) (string, *userInfo, error) {
 		return "", nil, err
 	}
 
-	if projectRoot == u.HomeDir {
-		return "", nil, fmt.Errorf("refusing to run in your home directory — point me to a project folder")
+	if err := checkNotHome(projectRoot, u.HomeDir); err != nil {
+		return "", nil, err
 	}
 
 	if cmd.Bool(localFlag) {
@@ -196,6 +237,19 @@ func resolveProjectAndUser(cmd *cli.Command) (string, *userInfo, error) {
 	}
 
 	return projectRoot, u, nil
+}
+
+// checkNotHome refuses a project root that would mount the home directory
+// into the sandbox: the home directory itself, or a directory above it
+// such as /home or /.
+func checkNotHome(projectRoot, home string) error {
+	switch {
+	case config.SameDir(projectRoot, home):
+		return fmt.Errorf("refusing to run in your home directory — point me to a project folder")
+	case config.DirContains(projectRoot, home):
+		return fmt.Errorf("refusing to run in %q: it contains your home directory — point me to a project folder", projectRoot)
+	}
+	return nil
 }
 
 // userInfo holds resolved user details needed for session startup.

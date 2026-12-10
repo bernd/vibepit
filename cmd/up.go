@@ -25,16 +25,16 @@ func UpCommand() *cli.Command {
 func UpAction(ctx context.Context, cmd *cli.Command) error {
 	tui.PrintHeader()
 
-	projectRoot, u, err := resolveProjectAndUser(cmd)
-	if err != nil {
-		return err
-	}
-
 	client, err := ctr.NewClient(ctr.WithDebug(cmd.Bool(debugFlag)))
 	if err != nil {
 		return err
 	}
 	defer client.Close()
+
+	projectRoot, u, err := resolveProjectAndUser(ctx, cmd, client)
+	if err != nil {
+		return err
+	}
 
 	// Idempotent: if a session is already running for this project, exit early.
 	existing, err := client.FindRunningSession(ctx, projectRoot)
@@ -43,7 +43,7 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 	}
 	if existing != nil {
 		warnIgnoredSandboxFlags(cmd)
-		tui.Status("Session", "already running for %s", projectRoot)
+		tui.Status("Session", "already running for %s", existing.ProjectDir)
 		return nil
 	}
 

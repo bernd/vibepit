@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"github.com/bernd/vibepit/config"
 	ctr "github.com/bernd/vibepit/container"
 	"golang.org/x/crypto/ssh"
 	"os"
@@ -23,7 +22,7 @@ func newSSHClient(ctx context.Context, debug bool) (*ssh.Client, *ctr.RunningSes
 	if err != nil {
 		return nil, nil, err
 	}
-	projectRoot, err := config.FindProjectRoot(wd)
+	projectRoot, err := lookupProjectRoot(ctx, client, wd, true)
 	if err != nil {
 		return nil, nil, err
 	}
