@@ -228,8 +228,9 @@ func TestFindProjectRootRejectsWorkTreeWithNewline(t *testing.T) {
 }
 
 // The sandbox can also point core.worktree at a directory inside the
-// project and put a FIFO at its .git. Git skips that entry and still names
-// the directory, so checking the entry must not block on it.
+// project and put a FIFO at its .git. Older git skips that entry and still
+// names the directory, so checking the entry must not block on it. Newer
+// git (2.56 does) refuses the entry itself, and the lookup fails either way.
 func TestFindProjectRootDoesNotReadFIFO(t *testing.T) {
 	base := testBase(t)
 	proj := filepath.Join(base, "proj")
@@ -248,7 +249,7 @@ func TestFindProjectRootDoesNotReadFIFO(t *testing.T) {
 	case err := <-done:
 		mismatch, ok := errors.AsType[*UntrustedRootError](err)
 		require.True(t, ok, "got %v", err)
-		require.Contains(t, mismatch.Reason, strconv.Quote(sub))
+		require.Contains(t, mismatch.Reason, sub)
 	case <-time.After(10 * time.Second):
 		t.Fatal("FindProjectRoot blocked on the FIFO")
 	}

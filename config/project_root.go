@@ -131,8 +131,8 @@ func holdsGitDir(top, gitDir string) bool {
 		return SameDir(entry, gitDir)
 	}
 	// The sandbox can put anything at a ".git" inside the project, and
-	// core.worktree can point there. Git skips an entry that is not a
-	// small regular file and still names that directory, so reading one
+	// core.worktree can point there. Older git skips an entry that is not
+	// a small regular file and still names that directory, so reading one
 	// here must not block on a FIFO or load whatever a writer sends.
 	if !fi.Mode().IsRegular() || fi.Size() > maxGitfileSize {
 		return false
