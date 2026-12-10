@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -111,6 +112,22 @@ func Load(globalPath, projectPath string) (*Config, error) {
 	return cfg, nil
 }
 
+// LoadWithProjectData is Load with the project config given as its
+// contents, such as the bytes the user just reviewed, so a file changed
+// since can't be loaded in their place.
+func LoadWithProjectData(globalPath string, projectData []byte) (*Config, error) {
+	cfg := &Config{}
+
+	if err := loadFile(globalPath, &cfg.Global); err != nil {
+		return nil, err
+	}
+	if err := loadData(projectData, &cfg.Project); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
 // LoadGlobal loads only the global config, for settings no project can
 // change. A missing file gives the defaults.
 func LoadGlobal(path string) (*GlobalConfig, error) {
@@ -128,11 +145,28 @@ func loadFile(path string, target any) error {
 		return nil
 	}
 
+	return loadFrom(file.Provider(path), target)
+}
+
+func loadData(data []byte, target any) error {
+	return loadFrom(dataProvider(data), target)
+}
+
+func loadFrom(p koanf.Provider, target any) error {
 	k := koanf.New(".")
-	if err := k.Load(file.Provider(path), yaml.Parser()); err != nil {
+	if err := k.Load(p, yaml.Parser()); err != nil {
 		return err
 	}
 	return k.Unmarshal("", target)
+}
+
+// dataProvider is a koanf.Provider for config contents already in memory.
+type dataProvider []byte
+
+func (d dataProvider) ReadBytes() ([]byte, error) { return d, nil }
+
+func (d dataProvider) Read() (map[string]any, error) {
+	return nil, errors.New("dataProvider needs a parser")
 }
 
 // Merge combines global config, project config, CLI flags, and expanded presets
@@ -271,21 +305,27 @@ func dedup(slices ...[]string) []string {
 }
 
 // FindProjectRoot returns the root of the project that path belongs to: the
-// nearest directory, from path upwards, that holds a ".git" entry the
-// current user owns. Without one it is path itself. Every result that exists
-// has its symlinks resolved; a path that doesn't exist comes back as given.
+// nearest directory, from path upwards, that is a recorded project root (see
+// RecordProject) or holds a ".git" entry the current user owns. Without one
+// it is path itself. Every result that exists has its symlinks resolved; a
+// path that doesn't exist comes back as given.
 //
-// The sandbox can write the project's .git/config, whose core.worktree
-// "git rev-parse --show-toplevel" would obey, so this reads directory
-// entries only and no git configuration.
+// Nothing the sandbox can write decides the root alone: it can write
+// anywhere in the project but the root's .vibepit, including .git/config,
+// whose core.worktree "git rev-parse --show-toplevel" would obey. So this
+// reads directory entries only, and the records live in the state directory.
 func FindProjectRoot(path string) (string, error) {
+	return findProjectRoot(path, defaultRecords())
+}
+
+func findProjectRoot(path string, records projectRecords) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
 	// Sessions are matched by the physical path, so every result is
-	// physical whether or not a marker exists: a .git added later must
-	// not move the session.
+	// physical whether or not a marker exists yet: the first run records
+	// the root and must not move the session.
 	start, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		// A missing path is not a project, and the caller reports it.
@@ -294,6 +334,15 @@ func FindProjectRoot(path string) (string, error) {
 	}
 	uid := os.Geteuid()
 	for dir := start; ; {
+		recorded, err := records.has(dir)
+		if err != nil {
+			return "", err
+		}
+		// A recorded root stays the root after the sandbox removes its
+		// .git, so the walk can't reach a repository further up.
+		if recorded {
+			return dir, nil
+		}
 		switch gitMarker(dir, uid) {
 		case markerOwned:
 			return dir, nil

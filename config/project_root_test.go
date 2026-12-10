@@ -31,10 +31,11 @@ func mk(t *testing.T, base string, entries ...string) {
 
 func TestFindProjectRoot(t *testing.T) {
 	tests := []struct {
-		name    string
-		entries []string
-		start   string
-		want    string
+		name     string
+		entries  []string
+		recorded []string
+		start    string
+		want     string
 	}{
 		{
 			name:    "git directory at the root, started below it",
@@ -55,6 +56,21 @@ func TestFindProjectRoot(t *testing.T) {
 			want:    "plain/dir",
 		},
 		{
+			name:     "recorded root without git",
+			entries:  []string{"proj/src/"},
+			recorded: []string{"proj"},
+			start:    "proj/src",
+			want:     "proj",
+		},
+		{
+			// The sandbox can remove the project's .git, not the record.
+			name:     "recorded root stops the walk before an outer repository",
+			entries:  []string{"outer/.git/", "outer/proj/src/"},
+			recorded: []string{"outer/proj"},
+			start:    "outer/proj/src",
+			want:     "outer/proj",
+		},
+		{
 			// The sandbox can write a project config in any subdirectory.
 			name:    "a project config is not a marker",
 			entries: []string{"outer/.git/", "outer/proj/.vibepit/network.yaml", "outer/proj/src/"},
@@ -68,13 +84,30 @@ func TestFindProjectRoot(t *testing.T) {
 			want:    "proj/src",
 		},
 		{
+			// A planted sub/.git only narrows the root; sub isn't recorded,
+			// so its project config isn't loaded without asking.
+			name:     "git below a recorded root starts a nested project",
+			entries:  []string{"proj/sub/.git/", "proj/sub/dir/"},
+			recorded: []string{"proj"},
+			start:    "proj/sub/dir",
+			want:     "proj/sub",
+		},
+		{
+			name:     "a recorded root below the start is ignored",
+			entries:  []string{"proj/.git/", "proj/sub/"},
+			recorded: []string{"proj/sub"},
+			start:    "proj",
+			want:     "proj",
+		},
+		{
 			name:    "symlinks are resolved",
 			entries: []string{"proj/.git/", "proj/src/", "link->proj"},
 			start:   "link/src",
 			want:    "proj",
 		},
 		{
-			// The session key must not change when a .git appears later.
+			// The session key must not change once the first run records
+			// the root.
 			name:    "symlinks are resolved without a marker",
 			entries: []string{"proj/", "link->proj"},
 			start:   "link",
@@ -96,8 +129,12 @@ func TestFindProjectRoot(t *testing.T) {
 			require.NoError(t, err)
 			skipIfInsideProject(t, base)
 			mk(t, base, tt.entries...)
+			records := testRecords(t)
+			for _, r := range tt.recorded {
+				require.NoError(t, records.add(filepath.Join(base, r)))
+			}
 
-			got, err := FindProjectRoot(filepath.Join(base, tt.start))
+			got, err := findProjectRoot(filepath.Join(base, tt.start), records)
 			require.NoError(t, err)
 			require.Equal(t, filepath.Join(base, tt.want), got)
 		})
@@ -135,7 +172,7 @@ func TestFindProjectRootIgnoresGitConfig(t *testing.T) {
 	// What the lookup used to return.
 	require.Contains(t, git("rev-parse", "--show-toplevel"), base+"\n")
 
-	got, err := FindProjectRoot(proj)
+	got, err := findProjectRoot(proj, testRecords(t))
 	require.NoError(t, err)
 	require.Equal(t, proj, got)
 }
@@ -165,12 +202,62 @@ func TestGitMarkerOwnership(t *testing.T) {
 	}
 }
 
+func TestProjectRecords(t *testing.T) {
+	records := projectRecords(filepath.Join(t.TempDir(), "state", "projects"))
+
+	ok, err := records.has("/home/u/proj")
+	require.NoError(t, err)
+	require.False(t, ok, "nothing recorded, and the dir doesn't exist yet")
+
+	require.NoError(t, records.add("/home/u/proj"))
+	require.NoError(t, records.add("/home/u/proj"), "recording twice is fine")
+
+	for root, want := range map[string]bool{
+		"/home/u/proj":  true,
+		"/home/u/proj/": false,
+		"/home/u":       false,
+		"/home/u/other": false,
+	} {
+		ok, err := records.has(root)
+		require.NoError(t, err)
+		require.Equal(t, want, ok, root)
+	}
+
+	fi, err := os.Stat(string(records))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+}
+
+// The project config the user reviewed is what gets loaded, not whatever
+// the file holds by then.
+func TestLoadWithProjectData(t *testing.T) {
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(globalPath, []byte("allow-http:\n  - global.example:443\n"), 0o600))
+
+	cfg, err := LoadWithProjectData(globalPath, []byte("presets:\n  - default\nallow-http:\n  - reviewed.example:443\n"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"global.example:443"}, cfg.Global.AllowHTTP)
+	require.Equal(t, []string{"default"}, cfg.Project.Presets)
+	require.Equal(t, []string{"reviewed.example:443"}, cfg.Project.AllowHTTP)
+
+	_, err = LoadWithProjectData(globalPath, []byte("allow-http: [\n"))
+	require.Error(t, err)
+}
+
+// testRecords returns an empty records dir, so the user's own records
+// don't affect the test.
+func testRecords(t *testing.T) projectRecords {
+	t.Helper()
+	return projectRecords(filepath.Join(t.TempDir(), "projects"))
+}
+
 // skipIfInsideProject skips when a directory above the temp dir holds a
 // marker (a dotfiles repo in $HOME with TMPDIR below it), since cases that
 // expect no marker would then find that one.
 func skipIfInsideProject(t *testing.T, base string) {
 	t.Helper()
-	root, err := FindProjectRoot(base)
+	root, err := findProjectRoot(base, testRecords(t))
 	require.NoError(t, err)
 	if root != base {
 		t.Skipf("temp dir %s is inside project %s", base, root)

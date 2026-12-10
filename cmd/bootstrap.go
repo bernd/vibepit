@@ -22,6 +22,7 @@ import (
 	"github.com/bernd/vibepit/proxy"
 	"github.com/bernd/vibepit/tui"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/term"
 )
 
 const (
@@ -235,7 +236,27 @@ func startSessionInfra(ctx context.Context, cmd *cli.Command, client *ctr.Client
 	globalPath := config.DefaultGlobalPath()
 	projectPath := config.DefaultProjectPath(projectRoot)
 
-	cfg, err := config.Load(globalPath, projectPath)
+	// Ask before loading anything from a config at an unrecorded root,
+	// since its memory limit counts too.
+	recorded, err := config.IsRecordedProject(projectRoot)
+	if err != nil {
+		return nil, cleanups, err
+	}
+	var reviewed []byte
+	if !recorded {
+		interactive := term.IsTerminal(int(os.Stdin.Fd()))
+		reviewed, err = confirmProjectConfig(projectPath, os.Stdin, os.Stdout, interactive)
+		if err != nil {
+			return nil, cleanups, err
+		}
+	}
+
+	var cfg *config.Config
+	if reviewed != nil {
+		cfg, err = config.LoadWithProjectData(globalPath, reviewed)
+	} else {
+		cfg, err = config.Load(globalPath, projectPath)
+	}
 	if err != nil {
 		return nil, cleanups, fmt.Errorf("config: %w", err)
 	}
@@ -263,6 +284,14 @@ func startSessionInfra(ctx context.Context, cmd *cli.Command, client *ctr.Client
 		cfg, err = config.Load(globalPath, projectPath)
 		if err != nil {
 			return nil, cleanups, fmt.Errorf("config: %w", err)
+		}
+	}
+
+	// Recorded only now that the user has chosen the config, by setup or
+	// by confirming it.
+	if !recorded {
+		if err := config.RecordProject(projectRoot); err != nil {
+			return nil, cleanups, fmt.Errorf("record project: %w", err)
 		}
 	}
 
