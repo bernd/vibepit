@@ -74,40 +74,96 @@ func projectStart(cmd *cli.Command) (string, error) {
 	return os.Getwd()
 }
 
+// projectLookup is the result of lookupProjectRoot.
+type projectLookup struct {
+	// Root is the project root.
+	Root string
+	// SessionID is set when git's answer could not be trusted. Root is
+	// then the project directory of this session, and good for nothing
+	// but reaching it.
+	SessionID string
+	// Untrusted is the *config.UntrustedRootError that SessionID stands
+	// in for.
+	Untrusted error
+}
+
 // lookupProjectRoot finds the project root for a command that looks for an
 // existing session. A sandbox can make git's answer untrustworthy while its
 // session runs, and the session must stay reachable then, so in that case
-// the root is the nearest directory from start upwards that has a session.
-// With runningOnly, only sessions with a running sandbox count: a command
-// that needs one must not be pointed at what a crashed session left.
-func lookupProjectRoot(ctx context.Context, client *ctr.Client, start string, runningOnly bool) (string, error) {
+// the root is that of the nearest session from start upwards. With
+// runningOnly, only sessions with a running sandbox count: a command that
+// needs one must not be pointed at what a crashed session left.
+func lookupProjectRoot(ctx context.Context, client *ctr.Client, start string, runningOnly bool) (projectLookup, error) {
 	root, err := config.FindProjectRoot(start)
 	if _, ok := errors.AsType[*config.UntrustedRootError](err); !ok {
-		return root, err
+		return projectLookup{Root: root}, err
 	}
-	projects, listErr := client.SessionProjects(ctx, runningOnly)
+	sessions, listErr := client.SessionProjects(ctx, runningOnly)
 	if listErr != nil {
-		return "", listErr
+		return projectLookup{}, listErr
 	}
-	dir, found := nearestSessionDir(start, projects)
+	session, found := nearestSession(start, sessions)
 	if !found {
-		return "", err
+		return projectLookup{}, err
 	}
+	dir := session.Project.Target()
 	tui.Warn("%v; using the session for %s", err, dir)
-	return dir, nil
+	return projectLookup{Root: dir, SessionID: session.SessionID, Untrusted: err}, nil
 }
 
-// nearestSessionDir returns the directory of the session in projects that
-// belongs to start or to its nearest ancestor.
-func nearestSessionDir(start string, projects []ctr.ProjectRef) (string, bool) {
+// sessionFinder finds running sessions; *ctr.Client is one.
+type sessionFinder interface {
+	FindRunningSession(ctx context.Context, projectDir string) (*ctr.RunningSession, error)
+	FindRunningSessionByID(ctx context.Context, sessionID string) (*ctr.RunningSession, error)
+}
+
+// runningSession returns the running session for l's root, or nil if there
+// is none. After an untrusted lookup it is the session the lookup found,
+// and if that has stopped since, the lookup's error is returned: the root
+// must not be used to start another.
+func (l projectLookup) runningSession(ctx context.Context, client sessionFinder) (*ctr.RunningSession, error) {
+	if l.SessionID == "" {
+		return client.FindRunningSession(ctx, l.Root)
+	}
+	session, err := client.FindRunningSessionByID(ctx, l.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil {
+		return nil, fmt.Errorf("%w; the session for %s has stopped", l.Untrusted, l.Root)
+	}
+	return session, nil
+}
+
+// matches reports whether session is the one l found: by its ID after an
+// untrusted lookup, by its project directory otherwise.
+func (l projectLookup) matches(session ctr.ProxySession) bool {
+	if l.SessionID != "" {
+		return session.SessionID == l.SessionID
+	}
+	return session.Project.Matches(l.Root)
+}
+
+// refuseUntrusted marks an untrusted project root as the reason a command
+// that would start a session does not.
+func refuseUntrusted(err error) error {
+	if _, ok := errors.AsType[*config.UntrustedRootError](err); ok {
+		return fmt.Errorf("refusing to start: %w", err)
+	}
+	return err
+}
+
+// nearestSession returns the session in sessions that belongs to start or
+// to its nearest ancestor.
+func nearestSession(start string, sessions []ctr.SessionProject) (ctr.SessionProject, bool) {
 	for dir := range config.Ancestors(start) {
-		for _, project := range projects {
-			if project.Matches(dir) {
-				return project.Target(), true
+		for _, session := range sessions {
+			if session.Project.Matches(dir) {
+				return session, true
 			}
 		}
 	}
-	return "", false
+	return ctr.SessionProject{}, false
 }
 
 // containerTerm returns a TERM value suitable for the sandbox container.
@@ -194,49 +250,61 @@ func reportSandboxMemory(ctx context.Context, client *ctr.Client, containerID st
 	}
 }
 
+// resolvedProject is the project of a run or up command.
+type resolvedProject struct {
+	projectLookup
+	// Project is Root with its symlinks resolved. A new session mounts
+	// Project.Real and reads its config from there.
+	Project ctr.ProjectRef
+}
+
 // resolveProjectAndUser resolves the project root from the CLI arguments,
 // validates it, and returns the current user and container image name.
-func resolveProjectAndUser(ctx context.Context, cmd *cli.Command, client *ctr.Client) (string, *userInfo, error) {
+//
+// The root becomes the sandbox's read-write mount, so when git's answer
+// can't be trusted no new session is started. A session that already runs
+// here is still found, so that run can attach to it: that mounts nothing.
+// The caller must look for it with runningSession, which returns the error
+// if it has stopped in the meantime.
+func resolveProjectAndUser(ctx context.Context, cmd *cli.Command, client *ctr.Client) (*resolvedProject, *userInfo, error) {
 	start, err := projectStart(cmd)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
-	// The root becomes the sandbox's read-write mount, so when git's answer
-	// can't be trusted no new session is started. A session that already
-	// runs here is still found, so that run can attach to it: that mounts
-	// nothing.
-	projectRoot, err := lookupProjectRoot(ctx, client, start, true)
-	if _, ok := errors.AsType[*config.UntrustedRootError](err); ok {
-		return "", nil, fmt.Errorf("refusing to start: %w", err)
-	} else if err != nil {
-		return "", nil, err
+	lookup, err := lookupProjectRoot(ctx, client, start, true)
+	if err != nil {
+		return nil, nil, refuseUntrusted(err)
 	}
 
-	if fi, err := os.Stat(projectRoot); os.IsNotExist(err) {
-		return "", nil, fmt.Errorf("project folder %q does not exist", projectRoot)
+	project, err := ctr.ResolveProject(lookup.Root)
+	if os.IsNotExist(err) {
+		return nil, nil, fmt.Errorf("project folder %q does not exist", lookup.Root)
 	} else if os.IsPermission(err) {
-		return "", nil, fmt.Errorf("can't access project folder %q: %w", projectRoot, err)
+		return nil, nil, fmt.Errorf("can't access project folder %q: %w", lookup.Root, err)
 	} else if err != nil {
-		return "", nil, fmt.Errorf("couldn't stat project folder %q: %w", projectRoot, err)
+		return nil, nil, fmt.Errorf("couldn't resolve project folder %q: %w", lookup.Root, err)
+	}
+	if fi, err := os.Stat(project.Real); err != nil {
+		return nil, nil, fmt.Errorf("couldn't stat project folder %q: %w", lookup.Root, err)
 	} else if !fi.IsDir() {
 		// Git has no answer for a file, so its path came back as the root.
-		return "", nil, fmt.Errorf("project folder %q is not a directory", projectRoot)
+		return nil, nil, fmt.Errorf("project folder %q is not a directory", lookup.Root)
 	}
 
 	u, err := currentUserInfo()
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 
-	if err := checkNotHome(projectRoot, u.HomeDir); err != nil {
-		return "", nil, err
+	if err := checkNotHome(project.Real, u.HomeDir); err != nil {
+		return nil, nil, err
 	}
 
 	if cmd.Bool(localFlag) {
 		u.Image = localImage
 	}
 
-	return projectRoot, u, nil
+	return &resolvedProject{projectLookup: lookup, Project: project}, u, nil
 }
 
 // checkNotHome refuses a project root that would mount the home directory
@@ -281,9 +349,11 @@ func currentUserInfo() (*userInfo, error) {
 // The returned cleanup functions must be called in reverse order when tearing
 // down the session. The caller is responsible for deciding when to run them
 // (always on exit for interactive mode, only on failure for daemon mode).
-func startSessionInfra(ctx context.Context, cmd *cli.Command, client *ctr.Client, projectRoot string, u *userInfo, opts infraOptions) (*sessionInfra, []func(), error) {
+func startSessionInfra(ctx context.Context, cmd *cli.Command, client *ctr.Client, project ctr.ProjectRef, u *userInfo, opts infraOptions) (*sessionInfra, []func(), error) {
 	var cleanups []func()
 
+	// The config is read from the directory the sandbox will mount.
+	projectRoot := project.Target()
 	globalPath := config.DefaultGlobalPath()
 	projectPath := config.DefaultProjectPath(projectRoot)
 
@@ -447,7 +517,7 @@ func startSessionInfra(ctx context.Context, cmd *cli.Command, client *ctr.Client
 		TLSKeyPEM:      string(creds.ServerKeyPEM()),
 		TLSCertPEM:     string(creds.ServerCertPEM()),
 		CACertPEM:      string(creds.CACertPEM()),
-		ProjectDir:     projectRoot,
+		Project:        project,
 		ExtraHosts:     merged.ExtraHosts,
 	}
 	if opts.Daemon {
@@ -481,11 +551,11 @@ func startSessionInfra(ctx context.Context, cmd *cli.Command, client *ctr.Client
 // baseSandboxConfig returns a SandboxContainerConfig with the fields common
 // to both interactive and daemon modes. Callers set daemon-specific fields
 // on the returned value before passing it to CreateSandboxContainer.
-func (infra *sessionInfra) baseSandboxConfig(projectRoot string, u *userInfo) ctr.SandboxContainerConfig {
+func (infra *sessionInfra) baseSandboxConfig(project ctr.ProjectRef, u *userInfo) ctr.SandboxContainerConfig {
 	return ctr.SandboxContainerConfig{
 		Image:               u.Image,
-		ProjectDir:          projectRoot,
-		WorkDir:             projectRoot,
+		Project:             project,
+		WorkDir:             project.Dir,
 		RuntimeDir:          infra.SessionDir,
 		HomeVolumeName:      homeVolumeName,
 		LinuxbrewVolumeName: linuxbrewVolumeName,

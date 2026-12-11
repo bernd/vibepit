@@ -364,3 +364,89 @@ func TestFindProjectRootInsideGitDir(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, gitDir, got)
 }
+
+// Ancestors walks up from where a path really lies. The directories above
+// a symlink are not the ones above its target, and may belong to another
+// project.
+func TestAncestors(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	a := mkdir(t, base, "a")
+	sub := mkdir(t, base, "b", "sub")
+	link := filepath.Join(a, "link")
+	require.NoError(t, os.Symlink(sub, link))
+	gone := filepath.Join(a, "gone", "deeper")
+
+	collect := func(path string) []string {
+		var got []string
+		for dir := range Ancestors(path) {
+			got = append(got, dir)
+		}
+		return got
+	}
+	above := func(dir string) []string {
+		var want []string
+		for {
+			want = append(want, dir)
+			if parent := filepath.Dir(dir); parent != dir {
+				dir = parent
+				continue
+			}
+			return want
+		}
+	}
+
+	require.Equal(t, above(sub), collect(link), "a symlink is walked from its target only")
+	require.NotContains(t, collect(link), a)
+	require.Equal(t, above(gone), collect(gone), "a missing path is walked as spelled")
+}
+
+// Only git's own diagnosis that there is no work tree counts as one.
+// Warnings and trace lines may come before it, and text around or inside
+// it, such as a path the sandbox chose, must not pass for it.
+func TestNotInWorkTree(t *testing.T) {
+	const (
+		noRepo   = "fatal: not a git repository (or any of the parent directories): .git"
+		mount    = "fatal: not a git repository (or any parent up to mount point /mnt)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)."
+		bare     = "fatal: this operation must be run in a work tree"
+		badConfg = "fatal: bad config line 1 in file .git/config"
+	)
+	tests := []struct {
+		name   string
+		stderr string
+		want   bool
+	}{
+		{"no repository", noRepo + "\n", true},
+		{"mount point", mount + "\n", true},
+		{"bare repository", bare + "\n", true},
+		{"after a trace line", "20:10:31.940654 git.c:502 trace: built-in: git rev-parse\n" + noRepo + "\n", true},
+		{"after a warning", "warning: unable to access '/x': Permission denied\n" + mount + "\n", true},
+		{"broken config", badConfg + "\n", false},
+		{"diagnosis named inside another", "fatal: bad config line 1 in file x\n" + noRepo + "\n", false},
+		{"diagnosis quoted in another", "fatal: cannot read 'not a git repository (or any'\n", false},
+		{"trace after the diagnosis", noRepo + "\n20:10:31.942224 usage.c:87 exit elapsed:0.000167 code:128\n", false},
+		{"mount point without its second line", "fatal: not a git repository (or any parent up to mount point /mnt)\n", false},
+		{"empty", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, notInWorkTree(fatalDiagnosis(tt.stderr)))
+		})
+	}
+}
+
+// Tracing that the developer turned on adds lines to git's stderr, before
+// and after the diagnosis. A directory outside any repository is still its
+// own root.
+func TestFindProjectRootWithGitTracing(t *testing.T) {
+	base := testBase(t)
+	dir := mkdir(t, base, "plain")
+	for _, env := range []string{"GIT_TRACE", "GIT_TRACE2"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, "1")
+			got, err := FindProjectRoot(dir)
+			require.NoError(t, err)
+			require.Equal(t, dir, got)
+		})
+	}
+}

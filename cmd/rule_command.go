@@ -108,7 +108,7 @@ func ruleCommand(action ruleAction, source proxy.Source, discover func(context.C
 				return err
 			}
 			if save {
-				tui.Status("Saved", "to %s", config.DefaultProjectPath(session.ProjectDir))
+				tui.Status("Saved", "to %s", config.DefaultProjectPath(session.configDir()))
 			}
 			return nil
 		},
@@ -123,7 +123,7 @@ func applyRule(live func([]string) ([]string, error), persist func(string, []str
 		return false, err
 	}
 	if save {
-		if err := persist(config.DefaultProjectPath(session.ProjectDir), entries); err != nil {
+		if err := persist(config.DefaultProjectPath(session.configDir()), entries); err != nil {
 			return true, err
 		}
 	}

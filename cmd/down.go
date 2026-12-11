@@ -75,23 +75,28 @@ func downSession(ctx context.Context, client *ctr.Client, cmd *cli.Command) (str
 	if err != nil {
 		return "", nil, err
 	}
-	projectRoot, err := lookupProjectRoot(ctx, client, start, false)
+	lookup, err := lookupProjectRoot(ctx, client, start, false)
 	if err != nil {
 		return "", nil, err
 	}
+	projectRoot := lookup.Root
 
-	// A running sandbox comes first: leftovers of an earlier session for
-	// the same directory must not be picked over the live one. Otherwise
-	// any container counts: after a crash the proxy may be all that is left.
-	var sessionID string
-	running, err := client.FindRunningSession(ctx, projectRoot)
-	if err != nil {
-		return "", nil, err
-	}
-	if running != nil {
-		sessionID = running.SessionID
-	} else if sessionID, err = client.FindAnySessionContainer(ctx, projectRoot); err != nil {
-		return "", nil, err
+	// After an untrusted lookup, the session it found is the one to stop.
+	// Otherwise a running sandbox comes first: leftovers of an earlier
+	// session for the same directory must not be picked over the live one.
+	// Failing that any container counts: after a crash the proxy may be
+	// all that is left.
+	sessionID := lookup.SessionID
+	if sessionID == "" {
+		running, err := client.FindRunningSession(ctx, projectRoot)
+		if err != nil {
+			return "", nil, err
+		}
+		if running != nil {
+			sessionID = running.SessionID
+		} else if sessionID, err = client.FindAnySessionContainer(ctx, projectRoot); err != nil {
+			return "", nil, err
+		}
 	}
 	if sessionID == "" {
 		// Only an argument can name a missing directory, and it may

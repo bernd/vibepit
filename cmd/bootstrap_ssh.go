@@ -22,12 +22,12 @@ func newSSHClient(ctx context.Context, debug bool) (*ssh.Client, *ctr.RunningSes
 	if err != nil {
 		return nil, nil, err
 	}
-	projectRoot, err := lookupProjectRoot(ctx, client, wd, true)
+	lookup, err := lookupProjectRoot(ctx, client, wd, true)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	sandbox, err := client.FindRunningSession(ctx, projectRoot)
+	sandbox, err := lookup.runningSession(ctx, client)
 	if err != nil {
 		return nil, nil, err
 	}

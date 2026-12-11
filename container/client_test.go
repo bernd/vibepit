@@ -201,7 +201,7 @@ func TestCreateSandboxContainerRejectsBadIPWithoutSideEffects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			projectDir, runtimeDir := t.TempDir(), t.TempDir()
 			_, err := (&Client{}).CreateSandboxContainer(context.Background(), SandboxContainerConfig{
-				ProjectDir: projectDir,
+				Project:    ProjectRef{Dir: projectDir},
 				RuntimeDir: runtimeDir,
 				ProxyIP:    tt.proxyIP,
 				SandboxIP:  tt.sandboxIP,
@@ -433,7 +433,9 @@ func TestProjectRefMatches(t *testing.T) {
 	current := filepath.Join(base, "current")
 	require.NoError(t, os.Symlink(v1, current))
 
-	started := projectRefOf(projectLabels(current))
+	resolved, err := ResolveProject(current)
+	require.NoError(t, err)
+	started := projectRefOf(projectLabels(resolved))
 	require.Equal(t, ProjectRef{Dir: current, Real: v1}, started)
 	// The symlink moves on while the session keeps v1 mounted.
 	require.NoError(t, os.Remove(current))
@@ -776,7 +778,7 @@ func TestCreateSandboxContainerCreatesFakeConfigDir(t *testing.T) {
 	projectDir, runtimeDir := t.TempDir(), t.TempDir()
 	id, err := (&Client{docker: cli}).CreateSandboxContainer(context.Background(), SandboxContainerConfig{
 		Image:      "vibepit:test",
-		ProjectDir: projectDir,
+		Project:    ProjectRef{Dir: projectDir},
 		RuntimeDir: runtimeDir,
 		ProxyIP:    "10.0.0.2",
 	})
@@ -795,4 +797,80 @@ func TestCreateSandboxContainerCreatesFakeConfigDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 	assert.Contains(t, body.HostConfig.Binds, fake+":"+real+":ro")
+}
+
+// The sandbox mounts the directory its project resolved to when the session
+// started, under the path as spelled, and its labels name the same one. A
+// symlink pointed elsewhere after the resolution changes none of that.
+func TestCreateSandboxContainerMountsResolvedProject(t *testing.T) {
+	var body struct {
+		Labels     map[string]string
+		HostConfig struct{ Binds []string }
+	}
+	cli := fakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/containers/create") {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"c1"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	v1, v2 := filepath.Join(base, "v1"), filepath.Join(base, "v2")
+	require.NoError(t, os.Mkdir(v1, 0o755))
+	require.NoError(t, os.Mkdir(v2, 0o755))
+	link := filepath.Join(base, "current")
+	require.NoError(t, os.Symlink(v1, link))
+	project, err := ResolveProject(link)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(v2, link))
+
+	_, err = (&Client{docker: cli}).CreateSandboxContainer(context.Background(), SandboxContainerConfig{
+		Image:      "vibepit:test",
+		Project:    project,
+		RuntimeDir: t.TempDir(),
+		ProxyIP:    "10.0.0.2",
+	})
+	require.NoError(t, err)
+
+	assert.Contains(t, body.HostConfig.Binds, v1+":"+link)
+	assert.Equal(t, link, body.Labels[LabelProjectDir])
+	assert.Equal(t, v1, body.Labels[LabelProjectDirReal])
+	assert.DirExists(t, filepath.Join(v1, ".vibepit"))
+	assert.NoDirExists(t, filepath.Join(v2, ".vibepit"))
+}
+
+// A session is found by its ID only while its sandbox runs.
+func TestFindRunningSessionByID(t *testing.T) {
+	cli := fakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/containers/json") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		require.Contains(t, r.URL.Query().Get("filters"), LabelRole+"="+RoleSandbox)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"Id":"s1","Labels":{"` + LabelSessionID + `":"one","` + LabelProjectDir + `":"/link","` + LabelProjectDirReal + `":"/real"}},
+			{"Id":"s2","Labels":{"` + LabelSessionID + `":"two","` + LabelProjectDir + `":"/other"}}
+		]`))
+	})
+	c := &Client{docker: cli}
+
+	got, err := c.FindRunningSessionByID(context.Background(), "one")
+	require.NoError(t, err)
+	assert.Equal(t, &RunningSession{
+		ContainerID: "s1",
+		SessionID:   "one",
+		ProjectDir:  "/link",
+		Project:     ProjectRef{Dir: "/link", Real: "/real"},
+	}, got)
+
+	for _, id := range []string{"gone", ""} {
+		got, err = c.FindRunningSessionByID(context.Background(), id)
+		require.NoError(t, err)
+		assert.Nil(t, got, id)
+	}
 }

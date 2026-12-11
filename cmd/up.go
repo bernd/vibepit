@@ -31,15 +31,16 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer client.Close()
 
-	projectRoot, u, err := resolveProjectAndUser(ctx, cmd, client)
+	resolved, u, err := resolveProjectAndUser(ctx, cmd, client)
 	if err != nil {
 		return err
 	}
+	project := resolved.Project
 
 	// Idempotent: if a session is already running for this project, exit early.
-	existing, err := client.FindRunningSession(ctx, projectRoot)
+	existing, err := resolved.runningSession(ctx, client)
 	if err != nil {
-		return err
+		return refuseUntrusted(err)
 	}
 	if existing != nil {
 		warnIgnoredSandboxFlags(cmd)
@@ -49,7 +50,7 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 
 	// Check for orphaned containers from a previous failed attempt (e.g.
 	// proxy still running after sandbox crashed).
-	orphanedSessionID, err := client.FindAnySessionContainer(ctx, projectRoot)
+	orphanedSessionID, err := client.FindAnySessionContainer(ctx, project.Dir)
 	if err != nil {
 		return err
 	}
@@ -57,7 +58,7 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("a previous session (%s) left orphaned containers — run 'vibepit down' first", orphanedSessionID)
 	}
 
-	infra, cleanups, err := startSessionInfra(ctx, cmd, client, projectRoot, u, infraOptions{Daemon: true})
+	infra, cleanups, err := startSessionInfra(ctx, cmd, client, project, u, infraOptions{Daemon: true})
 	succeeded := false
 	defer func() {
 		if !succeeded {
@@ -84,8 +85,8 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 	hostKeyPath := filepath.Join(infra.SessionDir, SSHHostPrivFile)
 	hostPubPath := filepath.Join(infra.SessionDir, SSHHostPubFile)
 
-	tui.Status("Creating", "sandbox container in %s", projectRoot)
-	sandboxCfg := infra.baseSandboxConfig(projectRoot, u)
+	tui.Status("Creating", "sandbox container in %s", project.Dir)
+	sandboxCfg := infra.baseSandboxConfig(project, u)
 	sandboxCfg.SandboxIP = infra.NetworkInfo.SandboxIP
 	sandboxCfg.Daemon = true
 	sandboxCfg.DaemonBinaryPath = infra.SelfBinary

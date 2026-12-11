@@ -92,6 +92,7 @@ func sessionInfoFromProxy(ps ctr.ProxySession) *SessionInfo {
 		ControlPort: ps.ControlPort,
 		SessionID:   ps.SessionID,
 		ProjectDir:  ps.ProjectDir,
+		ProjectReal: ps.Project.Real,
 	}
 }
 

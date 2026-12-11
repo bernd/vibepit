@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/bernd/vibepit/config"
 	ctr "github.com/bernd/vibepit/container"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,7 +35,7 @@ func TestBaseSandboxConfig_PropagatesMemoryLimit(t *testing.T) {
 		MemoryLimit: 8 << 30,
 	}
 
-	cfg := infra.baseSandboxConfig("/proj", &userInfo{Username: "code"})
+	cfg := infra.baseSandboxConfig(ctr.ProjectRef{Dir: "/proj"}, &userInfo{Username: "code"})
 
 	assert.Equal(t, int64(8<<30), cfg.Memory)
 }
@@ -115,7 +116,7 @@ func TestCheckNotHome(t *testing.T) {
 
 // When git's answer for a directory can't be trusted, the session to act
 // on is the one for the nearest directory above that has one.
-func TestNearestSessionDir(t *testing.T) {
+func TestNearestSession(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	proj := filepath.Join(base, "proj")
@@ -126,6 +127,11 @@ func TestNearestSessionDir(t *testing.T) {
 	sub := filepath.Join(proj, "sub")
 	deepLink := filepath.Join(base, "deeplink")
 	require.NoError(t, os.Symlink(deep, deepLink))
+	// A symlink in one project that leads into another.
+	other := filepath.Join(base, "other")
+	require.NoError(t, os.Mkdir(other, 0o755))
+	crossLink := filepath.Join(other, "link")
+	require.NoError(t, os.Symlink(sub, crossLink))
 
 	tests := []struct {
 		name     string
@@ -139,18 +145,89 @@ func TestNearestSessionDir(t *testing.T) {
 		{"label spelled through a symlink", deep, []string{link}, link},
 		{"start is a symlink into the project", deepLink, []string{proj}, proj},
 		{"session above a symlink's target, not above the symlink", deepLink, []string{base, sub}, sub},
+		{"not the project holding a symlink into another", crossLink, []string{other}, ""},
 		{"session below the start", proj, []string{sub}, ""},
 		{"no sessions", deep, nil, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var projects []ctr.ProjectRef
+			var sessions []ctr.SessionProject
 			for _, dir := range tt.sessions {
-				projects = append(projects, ctr.ProjectRef{Dir: dir})
+				sessions = append(sessions, ctr.SessionProject{SessionID: "id-" + dir, Project: ctr.ProjectRef{Dir: dir}})
 			}
-			got, ok := nearestSessionDir(tt.start, projects)
+			got, ok := nearestSession(tt.start, sessions)
 			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, got.Project.Dir)
+			if ok {
+				assert.Equal(t, "id-"+tt.want, got.SessionID)
+			}
+		})
+	}
+}
+
+type fakeSessionFinder struct {
+	byDir, byID map[string]*ctr.RunningSession
+}
+
+func (f fakeSessionFinder) FindRunningSession(_ context.Context, dir string) (*ctr.RunningSession, error) {
+	return f.byDir[dir], nil
+}
+
+func (f fakeSessionFinder) FindRunningSessionByID(_ context.Context, id string) (*ctr.RunningSession, error) {
+	return f.byID[id], nil
+}
+
+// A root that stands in for an untrusted one is good for reaching the
+// session it came from and nothing else. If that session stops, the
+// original error comes back, and run and up refuse to start in the root.
+func TestProjectLookupRunningSession(t *testing.T) {
+	untrusted := &config.UntrustedRootError{Start: "/proj/src", Reason: "git failed"}
+	matched := &ctr.RunningSession{SessionID: "matched", ProjectDir: "/proj"}
+	other := &ctr.RunningSession{SessionID: "other", ProjectDir: "/proj"}
+
+	tests := []struct {
+		name          string
+		lookup        projectLookup
+		finder        fakeSessionFinder
+		want          *ctr.RunningSession
+		wantUntrusted bool
+	}{
+		{
+			name:   "trusted root, running session",
+			lookup: projectLookup{Root: "/proj"},
+			finder: fakeSessionFinder{byDir: map[string]*ctr.RunningSession{"/proj": other}},
+			want:   other,
+		},
+		{
+			name:   "trusted root, no session",
+			lookup: projectLookup{Root: "/proj"},
+		},
+		{
+			name:   "untrusted root, its session still runs",
+			lookup: projectLookup{Root: "/proj", SessionID: "matched", Untrusted: untrusted},
+			finder: fakeSessionFinder{
+				byDir: map[string]*ctr.RunningSession{"/proj": other},
+				byID:  map[string]*ctr.RunningSession{"matched": matched},
+			},
+			want: matched,
+		},
+		{
+			name:          "untrusted root, its session stopped",
+			lookup:        projectLookup{Root: "/proj", SessionID: "matched", Untrusted: untrusted},
+			finder:        fakeSessionFinder{byDir: map[string]*ctr.RunningSession{"/proj": other}},
+			wantUntrusted: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.lookup.runningSession(context.Background(), tt.finder)
 			assert.Equal(t, tt.want, got)
+			if !tt.wantUntrusted {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, untrusted)
+			require.ErrorContains(t, refuseUntrusted(err), "refusing to start")
 		})
 	}
 }

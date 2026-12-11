@@ -28,19 +28,19 @@ func RunAction(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer client.Close()
 
-	projectRoot, u, err := resolveProjectAndUser(ctx, cmd, client)
+	resolved, u, err := resolveProjectAndUser(ctx, cmd, client)
 	if err != nil {
 		return err
 	}
 
-	existing, err := client.FindRunningSession(ctx, projectRoot)
+	existing, err := resolved.runningSession(ctx, client)
 	if err != nil {
-		return err
+		return refuseUntrusted(err)
 	}
 	if existing != nil {
 		warnIgnoredSandboxFlags(cmd)
 		prompter, err := startBlockPrompter(ctx, cmd, func() (*SessionInfo, error) {
-			return sessionInfoForRunning(ctx, client, existing.SessionID, existing.ProjectDir)
+			return sessionInfoForRunning(ctx, client, existing)
 		})
 		if err != nil {
 			return err
@@ -53,14 +53,15 @@ func RunAction(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	infra, cleanups, err := startSessionInfra(ctx, cmd, client, projectRoot, u, infraOptions{})
+	project := resolved.Project
+	infra, cleanups, err := startSessionInfra(ctx, cmd, client, project, u, infraOptions{})
 	defer runCleanups(cleanups)
 	if err != nil {
 		return err
 	}
 
-	tui.Status("Creating", "sandbox container in %s", projectRoot)
-	sandboxContainer, err := client.CreateSandboxContainer(ctx, infra.baseSandboxConfig(projectRoot, u))
+	tui.Status("Creating", "sandbox container in %s", project.Dir)
+	sandboxContainer, err := client.CreateSandboxContainer(ctx, infra.baseSandboxConfig(project, u))
 	if err != nil {
 		return fmt.Errorf("sandbox container: %w", err)
 	}
@@ -74,7 +75,8 @@ func RunAction(ctx context.Context, cmd *cli.Command) error {
 		return &SessionInfo{
 			ControlPort: strconv.Itoa(infra.Merged.ControlAPIPort),
 			SessionID:   infra.SessionID,
-			ProjectDir:  projectRoot,
+			ProjectDir:  project.Dir,
+			ProjectReal: project.Real,
 		}, nil
 	})
 	if err != nil {

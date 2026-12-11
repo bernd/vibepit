@@ -61,10 +61,13 @@ vibepit run [flags] [project-path]
     - Git does not answer within 10 seconds.
 - If a session is already running for the directory, or for the nearest
   directory above it that has one, `vibepit` warns and attaches to that
-  session without starting a new one.
+  session without starting a new one. If the directory is a symbolic link,
+  `vibepit` looks above the directory that the link points to, not above the
+  link. If that session stops before `vibepit` attaches, `vibepit` refuses to
+  start.
 - Finding the repository root needs Git 2.13 or later.
-- `vibepit` ignores the `GIT_DIR` and `GIT_WORK_TREE` environment variables
-  when it looks for the repository.
+- `vibepit` ignores the `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_TRACE*`
+  environment variables when it looks for the repository.
 - `vibepit` refuses to run if the resolved project directory is your home
   directory or a directory that contains it.
 - `vibepit` recognizes a running session for the project directory through a

@@ -46,12 +46,13 @@ func StatusAction(ctx context.Context, cmd *cli.Command) error {
 	isVerbose := cmd.Bool(statusVerboseFlag)
 	// Other sessions are still worth listing if this fails, as it does in
 	// a working directory that was removed.
-	var projectRoot string
+	var lookup projectLookup
 	if start, err := projectStart(cmd); err != nil {
 		tui.Warn("%v", err)
-	} else if projectRoot, err = lookupProjectRoot(ctx, client, start, false); err != nil {
+	} else if lookup, err = lookupProjectRoot(ctx, client, start, false); err != nil {
 		tui.Warn("%v", err)
 	}
+	projectRoot := lookup.Root
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(tui.ColorField)
 	warnStyle := lipgloss.NewStyle().Bold(true).Foreground(tui.ColorOrange)
 
@@ -64,7 +65,7 @@ func StatusAction(ctx context.Context, cmd *cli.Command) error {
 	var otherSessions []ctr.ProxySession
 
 	for _, session := range sessions {
-		if session.Project.Matches(projectRoot) {
+		if lookup.matches(session) {
 			fmt.Println(headerStyle.Render("This project:"))
 			hasProjectSession = true
 			if err := printSessionStatus(ctx, client, session.SessionID, session.ProjectDir, isVerbose); err != nil {
