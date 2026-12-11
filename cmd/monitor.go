@@ -14,7 +14,12 @@ import (
 type SessionInfo struct {
 	ControlPort string
 	SessionID   string
-	ProjectDir  string
+	// ProjectDir is the project directory as the session spells it.
+	ProjectDir string
+	// ProjectReal is the directory the session mounted, which a symlink
+	// in ProjectDir may no longer lead to. Empty for sessions that did not
+	// record it.
+	ProjectReal string
 }
 
 func MonitorCommand() *cli.Command {

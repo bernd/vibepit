@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/adrg/xdg"
+	"github.com/bernd/vibepit/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,6 +100,27 @@ func TestPrintPaths_ResolvesProjectRootOnlyWhenNeeded(t *testing.T) {
 	t.Run("the project config", func(t *testing.T) {
 		var out bytes.Buffer
 		require.ErrorIs(t, printPaths(&out, entries, "project-config"), errNoRoot)
+	})
+}
+
+// A root that git can't be trusted about leaves the project config unknown.
+// The listing still shows the paths that don't depend on it.
+func TestPrintPaths_ListsOtherPathsForUntrustedRoot(t *testing.T) {
+	setPathsXDG(t, t.TempDir())
+	untrusted := &config.UntrustedRootError{Start: "/proj", Reason: "git failed: bad config"}
+	entries := pathEntries(func() (string, error) { return "", untrusted })
+
+	t.Run("listing", func(t *testing.T) {
+		var out bytes.Buffer
+		require.NoError(t, printPaths(&out, entries, ""))
+		assert.Contains(t, out.String(), config.DefaultGlobalPath())
+		assert.Contains(t, out.String(), "unknown (cannot determine the project root")
+	})
+
+	t.Run("the project config by name still fails", func(t *testing.T) {
+		var out bytes.Buffer
+		require.ErrorIs(t, printPaths(&out, entries, "project-config"), untrusted)
+		assert.Empty(t, out.String())
 	})
 }
 

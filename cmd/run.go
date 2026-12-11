@@ -22,45 +22,46 @@ func RunCommand() *cli.Command {
 func RunAction(ctx context.Context, cmd *cli.Command) error {
 	tui.PrintHeader()
 
-	projectRoot, u, err := resolveProjectAndUser(cmd)
-	if err != nil {
-		return err
-	}
-
 	client, err := ctr.NewClient(ctr.WithDebug(cmd.Bool(debugFlag)))
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	existing, err := client.FindRunningSession(ctx, projectRoot)
+	resolved, u, err := resolveProjectAndUser(ctx, cmd, client)
 	if err != nil {
 		return err
+	}
+
+	existing, err := resolved.runningSession(ctx, client)
+	if err != nil {
+		return refuseUntrusted(err)
 	}
 	if existing != nil {
 		warnIgnoredSandboxFlags(cmd)
 		prompter, err := startBlockPrompter(ctx, cmd, func() (*SessionInfo, error) {
-			return sessionInfoForRunning(ctx, client, existing.SessionID, projectRoot)
+			return sessionInfoForRunning(ctx, client, existing)
 		})
 		if err != nil {
 			return err
 		}
 		defer prompter.stop()
-		tui.Status("Attaching", "to running session in %s", projectRoot)
+		tui.Status("Attaching", "to running session in %s", existing.ProjectDir)
 		err = client.ExecSession(ctx, existing.ContainerID, prompter.hooks)
 		prompter.stop()
 		prompter.report()
 		return err
 	}
 
-	infra, cleanups, err := startSessionInfra(ctx, cmd, client, projectRoot, u, infraOptions{})
+	project := resolved.Project
+	infra, cleanups, err := startSessionInfra(ctx, cmd, client, project, u, infraOptions{})
 	defer runCleanups(cleanups)
 	if err != nil {
 		return err
 	}
 
-	tui.Status("Creating", "sandbox container in %s", projectRoot)
-	sandboxContainer, err := client.CreateSandboxContainer(ctx, infra.baseSandboxConfig(projectRoot, u))
+	tui.Status("Creating", "sandbox container in %s", project.Dir)
+	sandboxContainer, err := client.CreateSandboxContainer(ctx, infra.baseSandboxConfig(project, u))
 	if err != nil {
 		return fmt.Errorf("sandbox container: %w", err)
 	}
@@ -74,7 +75,8 @@ func RunAction(ctx context.Context, cmd *cli.Command) error {
 		return &SessionInfo{
 			ControlPort: strconv.Itoa(infra.Merged.ControlAPIPort),
 			SessionID:   infra.SessionID,
-			ProjectDir:  projectRoot,
+			ProjectDir:  project.Dir,
+			ProjectReal: project.Real,
 		}, nil
 	})
 	if err != nil {

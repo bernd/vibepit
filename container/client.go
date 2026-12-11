@@ -1,6 +1,7 @@
 package container
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -8,13 +9,16 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bernd/vibepit/config"
@@ -35,6 +39,7 @@ const (
 	LabelVolumeHome      = "vibepit.volume.home"
 	LabelVolumeLinuxbrew = "vibepit.volume.linuxbrew"
 	LabelProjectDir      = "vibepit.project.dir"
+	LabelProjectDirReal  = "vibepit.project.dir.real"
 	LabelSessionID       = "vibepit.session-id"
 
 	RoleProxy   = "proxy"
@@ -336,26 +341,45 @@ type RunningSession struct {
 	ContainerID string
 	SessionID   string
 	ProjectDir  string
+	Project     ProjectRef
+}
+
+func runningSessionOf(ctr container.Summary) *RunningSession {
+	return &RunningSession{
+		ContainerID: ctr.ID,
+		SessionID:   ctr.Labels[LabelSessionID],
+		ProjectDir:  ctr.Labels[LabelProjectDir],
+		Project:     projectRefOf(ctr.Labels),
+	}
 }
 
 // FindRunningSession returns a running sandbox container for the given project
 // directory, or nil if none is found.
 func (c *Client) FindRunningSession(ctx context.Context, projectDir string) (*RunningSession, error) {
-	list, err := c.docker.ContainerList(ctx, dockerclient.ContainerListOptions{
-		Filters: make(dockerclient.Filters).Add("label",
-			fmt.Sprintf("%s=%s", LabelProjectDir, projectDir),
-			LabelRole+"="+RoleSandbox,
-		),
-	})
+	list, err := c.listSessionContainers(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	if containers := list.Items; len(containers) > 0 {
-		return &RunningSession{
-			ContainerID: containers[0].ID,
-			SessionID:   containers[0].Labels[LabelSessionID],
-			ProjectDir:  projectDir,
-		}, nil
+	if ctr, ok := findByProjectDir(list, projectDir); ok {
+		return runningSessionOf(ctr), nil
+	}
+	return nil, nil
+}
+
+// FindRunningSessionByID returns the running sandbox container of the
+// session sessionID, or nil if it has none.
+func (c *Client) FindRunningSessionByID(ctx context.Context, sessionID string) (*RunningSession, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
+	list, err := c.listSessionContainers(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	for _, ctr := range list {
+		if ctr.Labels[LabelSessionID] == sessionID {
+			return runningSessionOf(ctr), nil
+		}
 	}
 	return nil, nil
 }
@@ -364,20 +388,158 @@ func (c *Client) FindRunningSession(ctx context.Context, projectDir string) (*Ru
 // proxy) matching the given project directory. This is useful for cleanup when
 // the sandbox may have crashed but the proxy is still running.
 func (c *Client) FindAnySessionContainer(ctx context.Context, projectDir string) (string, error) {
-	list, err := c.docker.ContainerList(ctx, dockerclient.ContainerListOptions{
-		All: true,
-		Filters: make(dockerclient.Filters).Add("label",
-			fmt.Sprintf("%s=%s", LabelProjectDir, projectDir),
-			LabelSessionID,
-		),
-	})
+	list, err := c.listSessionContainers(ctx, false)
 	if err != nil {
 		return "", err
 	}
-	if containers := list.Items; len(containers) > 0 {
-		return containers[0].Labels[LabelSessionID], nil
+	if ctr, ok := findByProjectDir(list, projectDir); ok {
+		return ctr.Labels[LabelSessionID], nil
 	}
 	return "", nil
+}
+
+// findByProjectDir returns the first of containers that belongs to
+// projectDir. One that names projectDir exactly wins, and is found without
+// touching the filesystem.
+func findByProjectDir(containers []container.Summary, projectDir string) (container.Summary, bool) {
+	for _, ctr := range containers {
+		if projectRefOf(ctr.Labels).Target() == projectDir {
+			return ctr, true
+		}
+	}
+	for _, ctr := range containers {
+		if projectRefOf(ctr.Labels).Matches(projectDir) {
+			return ctr, true
+		}
+	}
+	return container.Summary{}, false
+}
+
+// SessionProject names a session and its project directory.
+type SessionProject struct {
+	SessionID string
+	Project   ProjectRef
+}
+
+// SessionProjects returns every session that has a running sandbox or,
+// unless runningOnly, any container left at all, with its project
+// directory.
+func (c *Client) SessionProjects(ctx context.Context, runningOnly bool) ([]SessionProject, error) {
+	list, err := c.listSessionContainers(ctx, runningOnly)
+	if err != nil {
+		return nil, err
+	}
+	var sessions []SessionProject
+	for _, ctr := range list {
+		s := SessionProject{SessionID: ctr.Labels[LabelSessionID], Project: projectRefOf(ctr.Labels)}
+		if !slices.Contains(sessions, s) {
+			sessions = append(sessions, s)
+		}
+	}
+	return sessions, nil
+}
+
+// listSessionContainers lists the running sandboxes or, unless
+// runningSandboxes, every session container whatever its role and state.
+func (c *Client) listSessionContainers(ctx context.Context, runningSandboxes bool) ([]container.Summary, error) {
+	filters := make(dockerclient.Filters).Add("label", LabelProjectDir, LabelSessionID)
+	if runningSandboxes {
+		filters = make(dockerclient.Filters).Add("label", LabelProjectDir, LabelRole+"="+RoleSandbox)
+	}
+	list, err := c.docker.ContainerList(ctx, dockerclient.ContainerListOptions{
+		All:     !runningSandboxes,
+		Filters: filters,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+// ProjectRef names a session's project directory as its container labels
+// do.
+type ProjectRef struct {
+	// Dir is the path as it was spelled when the session started. The
+	// project is mounted in the sandbox under this path.
+	Dir string
+	// Real is Dir with its symlinks resolved at that time, which is the
+	// directory the runtime mounted. Sessions started by a version that
+	// did not record it have none.
+	Real string
+}
+
+// ResolveProject returns the ProjectRef for a session about to start in
+// dir. Its symlinks are resolved here, once: the labels of both containers
+// and the sandbox's mount must name the same directory, and a symlink can
+// be pointed elsewhere in between.
+func ResolveProject(dir string) (ProjectRef, error) {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ProjectRef{}, err
+	}
+	return ProjectRef{Dir: dir, Real: realDir}, nil
+}
+
+// projectLabels returns the labels that record p as a session's project
+// directory.
+func projectLabels(p ProjectRef) map[string]string {
+	labels := map[string]string{LabelProjectDir: p.Dir}
+	if p.Real != "" {
+		labels[LabelProjectDirReal] = p.Real
+	}
+	return labels
+}
+
+func projectRefOf(labels map[string]string) ProjectRef {
+	return ProjectRef{Dir: labels[LabelProjectDir], Real: labels[LabelProjectDirReal]}
+}
+
+// Target returns the directory the session has mounted, as far as the
+// labels tell. A symlink in Dir may point elsewhere by now, so Real is
+// preferred. Anything done on the host for the session, such as saving its
+// project config, belongs here; Dir is for showing.
+func (p ProjectRef) Target() string {
+	return cmp.Or(p.Real, p.Dir)
+}
+
+// Matches reports whether the session belongs to dir. The two are compared
+// by file identity: dir may reach the directory through a symlink or, on a
+// case-insensitive filesystem, with different capitals. Equal strings still
+// match, for a directory that is gone.
+func (p ProjectRef) Matches(dir string) bool {
+	target := p.Target()
+	if target == "" || dir == "" {
+		return false
+	}
+	return target == dir || sameDirBounded(target, dir)
+}
+
+// statTimeout bounds the comparison of one session's project directory.
+var statTimeout = 2 * time.Second
+
+// unresponsive holds the project directories whose comparison timed out, so
+// that each costs one timeout per command and not one per comparison.
+var unresponsive sync.Map
+
+// sameDirBounded is config.SameDir for a session's project directory, which
+// may lie on a network mount that no longer answers. Such a session counts
+// as no match, or it would stall every command in every other project.
+func sameDirBounded(target, dir string) bool {
+	if _, dead := unresponsive.Load(target); dead {
+		return false
+	}
+	done := make(chan bool, 1)
+	// A stat can't be cancelled. On a timeout this goroutine stays blocked
+	// until the process exits.
+	go func() { done <- config.SameDir(target, dir) }()
+	select {
+	case same := <-done:
+		return same
+	case <-time.After(statTimeout):
+		unresponsive.Store(target, struct{}{})
+		tui.Warn("project directory %s of a session does not answer, skipping it", target)
+		return false
+	}
 }
 
 // SessionContainer describes a container belonging to a session.
@@ -758,7 +920,7 @@ type ProxyContainerConfig struct {
 	TLSKeyPEM      string
 	TLSCertPEM     string
 	CACertPEM      string
-	ProjectDir     string
+	Project        ProjectRef
 	NoRestart      bool // when true, omits the restart policy so the proxy stops with the session
 	SSHPort        int  // when > 0, publish this port for SSH forwarding to sandbox
 	ExtraHosts     []string
@@ -792,9 +954,9 @@ func (c *Client) StartProxyContainer(ctx context.Context, cfg ProxyContainerConf
 	labels := map[string]string{
 		LabelVibepit:     "true",
 		LabelRole:        RoleProxy,
-		LabelProjectDir:  cfg.ProjectDir,
 		LabelControlPort: portStr,
 	}
+	maps.Copy(labels, projectLabels(cfg.Project))
 	if cfg.SessionID != "" {
 		labels[LabelSessionID] = cfg.SessionID
 	}
@@ -891,6 +1053,7 @@ type ProxySession struct {
 	SessionID   string
 	ControlPort string
 	ProjectDir  string
+	Project     ProjectRef
 	StartedAt   time.Time
 }
 
@@ -915,6 +1078,7 @@ func (c *Client) ListProxySessions(ctx context.Context) ([]ProxySession, error) 
 			SessionID:   ctr.Labels[LabelSessionID],
 			ControlPort: controlPortOf(ctr),
 			ProjectDir:  ctr.Labels[LabelProjectDir],
+			Project:     projectRefOf(ctr.Labels),
 			StartedAt:   time.Unix(ctr.Created, 0),
 		})
 	}
@@ -936,8 +1100,10 @@ func controlPortOf(ctr container.Summary) string {
 
 // SandboxContainerConfig holds the parameters for the sandboxed sandbox container.
 type SandboxContainerConfig struct {
-	Image               string
-	ProjectDir          string
+	Image string
+	// Project is mounted from its Real directory, or Dir without one, at
+	// Dir in the sandbox.
+	Project             ProjectRef
 	WorkDir             string
 	RuntimeDir          string
 	HomeVolumeName      string
@@ -981,7 +1147,7 @@ func (c *Client) CreateSandboxContainer(ctx context.Context, cfg SandboxContaine
 		fmt.Sprintf("TERM=%s", cfg.Term),
 		"LANG=en_US.UTF-8",
 		"LC_ALL=en_US.UTF-8",
-		fmt.Sprintf("VIBEPIT_PROJECT_DIR=%s", cfg.ProjectDir),
+		fmt.Sprintf("VIBEPIT_PROJECT_DIR=%s", cfg.Project.Dir),
 		"HTTP_PROXY=" + proxyURL,
 		"HTTPS_PROXY=" + proxyURL,
 		"http_proxy=" + proxyURL,
@@ -999,7 +1165,7 @@ func (c *Client) CreateSandboxContainer(ctx context.Context, cfg SandboxContaine
 	binds := []string{
 		cfg.HomeVolumeName + ":" + HomeMountPath,
 		cfg.LinuxbrewVolumeName + ":" + LinuxbrewMountPath,
-		cfg.ProjectDir + ":" + cfg.ProjectDir,
+		cfg.Project.Target() + ":" + cfg.Project.Dir,
 	}
 	// Hide the project's .vibepit directory in the sandbox behind an empty
 	// read-only directory. Both ends are created here: the mount point so the
@@ -1007,15 +1173,15 @@ func (c *Client) CreateSandboxContainer(ctx context.Context, cfg SandboxContaine
 	// source rather than relying on the runtime to create a missing bind
 	// source, which not every runtime does.
 	{
-		vibepitConfigDir := filepath.Join(cfg.ProjectDir, config.ProjectConfigDirName)
-		fakeConfigDir := filepath.Join(cfg.RuntimeDir, filepath.Base(vibepitConfigDir))
-		if err := os.MkdirAll(vibepitConfigDir, 0700); err != nil {
+		hostConfigDir := filepath.Join(cfg.Project.Target(), config.ProjectConfigDirName)
+		fakeConfigDir := filepath.Join(cfg.RuntimeDir, config.ProjectConfigDirName)
+		if err := os.MkdirAll(hostConfigDir, 0700); err != nil {
 			return "", fmt.Errorf("create project config dir: %w", err)
 		}
 		if err := os.MkdirAll(fakeConfigDir, 0700); err != nil {
 			return "", fmt.Errorf("create fake config dir: %w", err)
 		}
-		binds = append(binds, fakeConfigDir+":"+vibepitConfigDir+":ro")
+		binds = append(binds, fakeConfigDir+":"+filepath.Join(cfg.Project.Dir, config.ProjectConfigDirName)+":ro")
 	}
 	// Maven doesn't honor any HTTP_PROXY variables, so we have to create a temporary Maven settings.xml and
 	// configure it globally via MAVEN_ARGS.
@@ -1042,9 +1208,9 @@ func (c *Client) CreateSandboxContainer(ctx context.Context, cfg SandboxContaine
 		LabelUser:            cfg.User,
 		LabelVolumeHome:      cfg.HomeVolumeName,
 		LabelVolumeLinuxbrew: cfg.LinuxbrewVolumeName,
-		LabelProjectDir:      cfg.ProjectDir,
 		LabelSessionID:       cfg.SessionID,
 	}
+	maps.Copy(labels, projectLabels(cfg.Project))
 
 	containerConfig := &container.Config{
 		Image:      cfg.Image,

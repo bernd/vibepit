@@ -48,7 +48,7 @@ func TestDenyEntries(t *testing.T) {
 				if source == proxy.SourceProxy {
 					entries = []string{"example.com:443"}
 				}
-				got, err := denyEntries(client, &SessionInfo{ProjectDir: project}, source, entries, scenario != "no save")
+				got, err := denyEntries(client, &SessionInfo{ProjectDir: project, ProjectReal: project}, source, entries, scenario != "no save")
 				require.Equal(t, applied, got)
 				switch scenario {
 				case "unsupported":
@@ -110,7 +110,7 @@ func TestMonitorDenySaved(t *testing.T) {
 			s.tab = tab
 			tp := newTestProxy(t)
 			s.client = tp.client
-			s.session.ProjectDir = t.TempDir()
+			s.session.ProjectReal = t.TempDir()
 			key := s.logs.items[0].HostKey()
 			h := proxy.HostStats{HostKey: key, LastAction: proxy.ActionAllow, Allowlisted: true, Allowed: 4}
 			s.hosts.setHosts([]proxy.HostStats{h}, &s.held, w.Now())
@@ -139,7 +139,7 @@ func TestRuleCommands(t *testing.T) {
 			for _, scenario := range []string{"help", "empty", "invalid", "multiple", "no save", "runtime error", "save error", "discovery error"} {
 				t.Run(action.String()+"/"+string(source)+"/"+scenario, func(t *testing.T) {
 					project := t.TempDir()
-					session := &SessionInfo{ProjectDir: project}
+					session := &SessionInfo{ProjectDir: project, ProjectReal: project}
 					path := config.DefaultProjectPath(project)
 					switch {
 					case scenario == "save error":
@@ -294,8 +294,8 @@ func TestMonitorDenySavedSelectionGuards(t *testing.T) {
 func TestMonitorDenySavedPartialFailureAndStalePoll(t *testing.T) {
 	s, w := makeTestSetup(1)
 	s.client = newTestProxy(t).client
-	s.session.ProjectDir = t.TempDir()
-	require.NoError(t, os.MkdirAll(config.DefaultProjectPath(s.session.ProjectDir), 0700))
+	s.session.ProjectReal = t.TempDir()
+	require.NoError(t, os.MkdirAll(config.DefaultProjectPath(s.session.ProjectReal), 0700))
 	e := s.logs.items[0]
 	h := proxy.HostStats{HostKey: e.HostKey(), LastAction: proxy.ActionAllow, Allowlisted: true}
 	s.hosts.setHosts([]proxy.HostStats{h}, &s.held, w.Now())
@@ -312,7 +312,7 @@ func TestMonitorDenySavedPartialFailureAndStalePoll(t *testing.T) {
 func TestMonitorDenySavedEvictedLogHost(t *testing.T) {
 	s, w := makeTestSetup(1)
 	s.client = newTestProxy(t).client
-	s.session.ProjectDir = t.TempDir()
+	s.session.ProjectReal = t.TempDir()
 	_, cmd := s.Update(tea.KeyPressMsg{Code: 'N'}, w)
 	require.NotNil(t, cmd)
 	s.Update(cmd(), w)
@@ -327,7 +327,7 @@ func TestMonitorDenySavedHistoricalAllowedAndExpiredHold(t *testing.T) {
 			t.Run(string(action)+"/"+string(source), func(t *testing.T) {
 				s, w := makeTestSetup(1)
 				s.client = newTestProxy(t).client
-				s.session.ProjectDir = t.TempDir()
+				s.session.ProjectReal = t.TempDir()
 				e := &s.logs.items[0]
 				e.Action = action
 				e.Source = source
@@ -428,8 +428,8 @@ func footerHas(keys []tui.FooterKey, key, desc string) bool {
 func TestMonitorDenySavedLifecycle(t *testing.T) {
 	s, w := makeTestSetup(1)
 	s.client = newTestProxy(t).client
-	s.session.ProjectDir = t.TempDir()
-	projectPath := config.DefaultProjectPath(s.session.ProjectDir)
+	s.session.ProjectReal = t.TempDir()
+	projectPath := config.DefaultProjectPath(s.session.ProjectReal)
 	require.NoError(t, os.MkdirAll(projectPath, 0700)) // a directory: saving fails
 	e := s.logs.items[0]
 	s.hosts.setHosts([]proxy.HostStats{{HostKey: e.HostKey(), LastAction: proxy.ActionBlock}}, &s.held, w.Now())
@@ -485,7 +485,7 @@ func TestMonitorOverriddenAllowReportsSave(t *testing.T) {
 func TestMonitorDeniedSynthesizedHeldRowStaysDenied(t *testing.T) {
 	s, w := makeTestSetup(0)
 	s.client = newTestProxy(t).client
-	s.session.ProjectDir = t.TempDir()
+	s.session.ProjectReal = t.TempDir()
 	key := proxy.HostKey{Source: proxy.SourceProxy, Domain: "held.example.com", Port: "443"}
 	now := w.Now()
 	s.held.Apply(proxy.Event{Type: proxy.EventHoldOpen, Log: proxy.LogEntry{

@@ -95,7 +95,7 @@ func ConnectAction(ctx context.Context, cmd *cli.Command) error {
 			return nil, err
 		}
 		defer client.Close()
-		return sessionInfoForRunning(ctx, client, sandbox.SessionID, sandbox.ProjectDir)
+		return sessionInfoForRunning(ctx, client, sandbox)
 	})
 	if err != nil {
 		return err

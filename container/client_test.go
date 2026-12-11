@@ -201,7 +201,7 @@ func TestCreateSandboxContainerRejectsBadIPWithoutSideEffects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			projectDir, runtimeDir := t.TempDir(), t.TempDir()
 			_, err := (&Client{}).CreateSandboxContainer(context.Background(), SandboxContainerConfig{
-				ProjectDir: projectDir,
+				Project:    ProjectRef{Dir: projectDir},
 				RuntimeDir: runtimeDir,
 				ProxyIP:    tt.proxyIP,
 				SandboxIP:  tt.sandboxIP,
@@ -380,6 +380,96 @@ func TestControlPortOf(t *testing.T) {
 			assert.Equal(t, tt.want, controlPortOf(container.Summary{Labels: labels, Ports: tt.ports}))
 		})
 	}
+}
+
+// A session is found for its project directory however the path is spelled,
+// but a label spelled exactly like it wins over an earlier one that only
+// names the same directory.
+func TestFindByProjectDir(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	proj := filepath.Join(base, "proj")
+	require.NoError(t, os.Mkdir(proj, 0o755))
+	link := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(proj, link))
+	gone := filepath.Join(base, "gone")
+
+	tests := []struct {
+		name       string
+		labels     []string
+		projectDir string
+		want       string
+	}{
+		{"same spelling", []string{gone, proj}, proj, proj},
+		{"through a symlink", []string{gone, link}, proj, link},
+		{"exact label wins over an earlier symlink", []string{link, proj}, proj, proj},
+		{"directory that is gone", []string{proj, gone}, gone, gone},
+		{"no match", []string{gone}, proj, ""},
+		{"no containers", nil, proj, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var containers []container.Summary
+			for _, label := range tt.labels {
+				containers = append(containers, container.Summary{Labels: map[string]string{LabelProjectDir: label}})
+			}
+			got, ok := findByProjectDir(containers, tt.projectDir)
+			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, got.Labels[LabelProjectDir])
+		})
+	}
+}
+
+// A session mounts what its project directory was when it started. A
+// symlink that was pointed elsewhere since must not hand the session to
+// the directory it leads to now.
+func TestProjectRefMatches(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	v1 := filepath.Join(base, "v1")
+	v2 := filepath.Join(base, "v2")
+	require.NoError(t, os.Mkdir(v1, 0o755))
+	require.NoError(t, os.Mkdir(v2, 0o755))
+	current := filepath.Join(base, "current")
+	require.NoError(t, os.Symlink(v1, current))
+
+	resolved, err := ResolveProject(current)
+	require.NoError(t, err)
+	started := projectRefOf(projectLabels(resolved))
+	require.Equal(t, ProjectRef{Dir: current, Real: v1}, started)
+	// The symlink moves on while the session keeps v1 mounted.
+	require.NoError(t, os.Remove(current))
+	require.NoError(t, os.Symlink(v2, current))
+	gone := filepath.Join(base, "gone")
+
+	tests := []struct {
+		name string
+		ref  ProjectRef
+		dir  string
+		want bool
+	}{
+		{"directory it mounted", started, v1, true},
+		{"directory the symlink leads to now", started, v2, false},
+		{"the symlink itself, now leading elsewhere", started, current, false},
+		{"session without a recorded real path follows the symlink", ProjectRef{Dir: current}, v2, true},
+		{"directory that is gone, spelled alike", ProjectRef{Dir: gone, Real: gone}, gone, true},
+		{"empty directory", started, "", false},
+		{"no labels", ProjectRef{}, v1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.ref.Matches(tt.dir))
+		})
+	}
+}
+
+// A project directory that timed out once is not asked again.
+func TestSameDirBoundedSkipsUnresponsive(t *testing.T) {
+	dir := t.TempDir()
+	require.True(t, sameDirBounded(dir, dir))
+	unresponsive.Store(dir, struct{}{})
+	t.Cleanup(func() { unresponsive.Delete(dir) })
+	require.False(t, sameDirBounded(dir, dir))
 }
 
 // stdFrame encodes p as one stdcopy frame for stream (1 stdout, 2 stderr).
@@ -688,7 +778,7 @@ func TestCreateSandboxContainerCreatesFakeConfigDir(t *testing.T) {
 	projectDir, runtimeDir := t.TempDir(), t.TempDir()
 	id, err := (&Client{docker: cli}).CreateSandboxContainer(context.Background(), SandboxContainerConfig{
 		Image:      "vibepit:test",
-		ProjectDir: projectDir,
+		Project:    ProjectRef{Dir: projectDir},
 		RuntimeDir: runtimeDir,
 		ProxyIP:    "10.0.0.2",
 	})
@@ -707,4 +797,80 @@ func TestCreateSandboxContainerCreatesFakeConfigDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 	assert.Contains(t, body.HostConfig.Binds, fake+":"+real+":ro")
+}
+
+// The sandbox mounts the directory its project resolved to when the session
+// started, under the path as spelled, and its labels name the same one. A
+// symlink pointed elsewhere after the resolution changes none of that.
+func TestCreateSandboxContainerMountsResolvedProject(t *testing.T) {
+	var body struct {
+		Labels     map[string]string
+		HostConfig struct{ Binds []string }
+	}
+	cli := fakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/containers/create") {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"c1"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	v1, v2 := filepath.Join(base, "v1"), filepath.Join(base, "v2")
+	require.NoError(t, os.Mkdir(v1, 0o755))
+	require.NoError(t, os.Mkdir(v2, 0o755))
+	link := filepath.Join(base, "current")
+	require.NoError(t, os.Symlink(v1, link))
+	project, err := ResolveProject(link)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(v2, link))
+
+	_, err = (&Client{docker: cli}).CreateSandboxContainer(context.Background(), SandboxContainerConfig{
+		Image:      "vibepit:test",
+		Project:    project,
+		RuntimeDir: t.TempDir(),
+		ProxyIP:    "10.0.0.2",
+	})
+	require.NoError(t, err)
+
+	assert.Contains(t, body.HostConfig.Binds, v1+":"+link)
+	assert.Equal(t, link, body.Labels[LabelProjectDir])
+	assert.Equal(t, v1, body.Labels[LabelProjectDirReal])
+	assert.DirExists(t, filepath.Join(v1, ".vibepit"))
+	assert.NoDirExists(t, filepath.Join(v2, ".vibepit"))
+}
+
+// A session is found by its ID only while its sandbox runs.
+func TestFindRunningSessionByID(t *testing.T) {
+	cli := fakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/containers/json") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		require.Contains(t, r.URL.Query().Get("filters"), LabelRole+"="+RoleSandbox)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"Id":"s1","Labels":{"` + LabelSessionID + `":"one","` + LabelProjectDir + `":"/link","` + LabelProjectDirReal + `":"/real"}},
+			{"Id":"s2","Labels":{"` + LabelSessionID + `":"two","` + LabelProjectDir + `":"/other"}}
+		]`))
+	})
+	c := &Client{docker: cli}
+
+	got, err := c.FindRunningSessionByID(context.Background(), "one")
+	require.NoError(t, err)
+	assert.Equal(t, &RunningSession{
+		ContainerID: "s1",
+		SessionID:   "one",
+		ProjectDir:  "/link",
+		Project:     ProjectRef{Dir: "/link", Real: "/real"},
+	}, got)
+
+	for _, id := range []string{"gone", ""} {
+		got, err = c.FindRunningSessionByID(context.Background(), id)
+		require.NoError(t, err)
+		assert.Nil(t, got, id)
+	}
 }

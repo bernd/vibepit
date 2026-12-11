@@ -50,8 +50,29 @@ vibepit run [flags] [project-path]
 - If `project-path` is omitted, `vibepit` uses the current working directory.
 - If the directory is inside a Git repository, `vibepit` resolves to the
   repository root and uses that as the project directory.
+- `vibepit` refuses to start a session if it cannot trust Git's answer for
+  the repository root. The sandbox can write the repository's Git
+  configuration, so `vibepit` does not mount a directory on Git's word alone.
+  It refuses in these cases:
+    - The root that Git reports is not the directory that holds the
+      repository's `.git` entry. A `core.worktree` setting causes this.
+    - Git fails for a reason other than the directory not being in a
+      repository, such as a configuration file that does not parse.
+    - Git does not answer within 10 seconds.
+- If a session is already running for the directory, or for the nearest
+  directory above it that has one, `vibepit` warns and attaches to that
+  session without starting a new one. If the directory is a symbolic link,
+  `vibepit` looks above the directory that the link points to, not above the
+  link. If that session stops before `vibepit` attaches, or an older sandbox
+  has no session ID to verify, `vibepit` refuses to start.
+- Finding the repository root needs Git 2.13 or later.
+- `vibepit` ignores the `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_TRACE*`
+  environment variables when it looks for the repository.
 - `vibepit` refuses to run if the resolved project directory is your home
-  directory.
+  directory or a directory that contains it.
+- `vibepit` recognizes a running session for the project directory through a
+  symbolic link, and with different capitalization on a case-insensitive
+  filesystem.
 - If a session is already running for the same project directory, `vibepit`
   attaches to it instead of starting a new one. The flags above only apply when
   a session starts, so `vibepit` warns that it ignores any that are set.
@@ -207,6 +228,9 @@ vibepit up [flags] [project-path]
 - If a session is already running for the same project directory, prints a
   message and exits without starting a new one. It warns that it ignores any
   flags you set.
+- Refuses to start a session if it cannot trust Git's answer for the
+  repository root, as [`run`](#run) describes. If a session is already
+  running there, it reports that session.
 - If it finds orphaned containers from a previous session, it exits with an
   error that asks you to run `vibepit down` first.
 
@@ -230,7 +254,7 @@ vibepit up ~/projects/my-app
 Stop and remove sandbox and proxy containers for a session.
 
 ```
-vibepit down [project-path]
+vibepit down [project-path|session-id]
 ```
 
 ### Arguments
@@ -238,10 +262,15 @@ vibepit down [project-path]
 | Argument | Description |
 |----------|-------------|
 | `project-path` | Path to the project directory. Defaults to the current working directory. |
+| `session-id` | ID of the session to stop, as [`status`](#status) shows it. Use it when the project directory no longer exists. |
 
 ### Behavior
 
-- Finds the running session for the project directory.
+- Finds the running session for the project directory, or the session with
+  the given ID.
+- If `down` cannot trust Git's answer for the repository root, as
+  [`run`](#run) describes, it warns and uses the session of the nearest
+  directory, from the project directory upwards, that has one.
 - Stops and removes all containers belonging to the session (sandbox and proxy).
 - Removes the session network.
 - Deletes session credentials (mTLS and SSH keys) from
@@ -259,6 +288,9 @@ vibepit down
 
 # Stop the session for a specific project
 vibepit down ~/projects/my-app
+
+# Stop a session by ID, for example after its project directory was removed
+vibepit down <session-id>
 ```
 
 ---
@@ -284,6 +316,9 @@ vibepit connect
 
 - Resolves the project root from the current working directory and finds the
   running session.
+- If `connect` cannot trust Git's answer for the repository root, as
+  [`run`](#run) describes, it warns and uses the session of the nearest
+  directory, from the current directory upwards, that has a running sandbox.
 - Loads the SSH client key from the session credentials directory.
 - Connects to `127.0.0.1` on the published SSH port with public key
   authentication.
@@ -338,6 +373,9 @@ vibepit exec <command...>
 
 - Resolves the project root from the current working directory and finds the
   running session.
+- If `exec` cannot trust Git's answer for the repository root, as
+  [`run`](#run) describes, it warns and uses the session of the nearest
+  directory, from the current directory upwards, that has a running sandbox.
 - Loads the SSH client key from the session credentials directory.
 - Connects to `127.0.0.1` on the published SSH port with public key
   authentication.
@@ -383,6 +421,11 @@ session status for that project. When no session is found for the current
 project, or when run outside a project directory, displays status for all
 running sessions on the machine.
 
+If `status` cannot trust Git's answer for the repository root, as
+[`run`](#run) describes, it warns and treats the nearest directory, from the project
+directory upwards, that has a session as the project. If there is none, it
+lists every session.
+
 Example output:
 
 ```
@@ -422,6 +465,11 @@ vibepit allow-http [flags] <domain:port-pattern>...
 |------|------|---------|-------------|
 | `--no-save` | bool | `false` | Don't save the entries to the project config |
 | `--session` | string | | Session ID or project path (skips interactive selection) |
+
+For sessions created by versions that did not record the mounted project
+directory, allow and deny rules still take effect in the running proxy.
+Use `--no-save` for a live-only change. To save rules to the project config,
+start a new session with the current version.
 
 ### Wildcard semantics
 
@@ -730,6 +778,9 @@ vibepit paths [flags] [name]
 - Resolves the project config for `--project`, or the current working
   directory, the same way [`run`](#run) finds the project root: the root of
   the Git repository that contains the directory, or the directory itself.
+- If Vibepit cannot trust Git's answer for the repository root, as
+  [`run`](#run) describes, the listing shows the project config as `unknown`
+  with the reason. `vibepit paths project-config` fails with that reason.
 - [Files and Directories](files.md) describes each path and its defaults.
 
 ### Examples
