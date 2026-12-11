@@ -39,9 +39,23 @@ func TestApplyRuleSavesToMountedProject(t *testing.T) {
 	require.True(t, applied)
 	require.Equal(t, config.DefaultProjectPath(a), savedTo)
 
-	// A session that recorded no resolved path has only the spelling.
+	// Without a recorded mount path, the live update can still succeed.
 	session = &SessionInfo{ProjectDir: current}
-	_, err = applyRule(live, persist, session, []string{"example.com:443"}, true)
-	require.NoError(t, err)
-	require.Equal(t, config.DefaultProjectPath(current), savedTo)
+	for _, save := range []bool{false, true} {
+		liveCalls := 0
+		live := func(entries []string) ([]string, error) {
+			liveCalls++
+			return entries, nil
+		}
+		savedTo = ""
+		applied, err := applyRule(live, persist, session, []string{"example.com:443"}, save)
+		require.True(t, applied)
+		require.Equal(t, 1, liveCalls)
+		require.Empty(t, savedTo)
+		if save {
+			require.ErrorContains(t, err, "mounted project directory")
+		} else {
+			require.NoError(t, err)
+		}
+	}
 }

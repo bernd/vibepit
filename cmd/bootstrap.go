@@ -78,9 +78,8 @@ func projectStart(cmd *cli.Command) (string, error) {
 type projectLookup struct {
 	// Root is the project root.
 	Root string
-	// SessionID is set when git's answer could not be trusted. Root is
-	// then the project directory of this session, and good for nothing
-	// but reaching it.
+	// SessionID identifies the matched session after an untrusted lookup.
+	// Older sandboxes may have no ID even when Untrusted is set.
 	SessionID string
 	// Untrusted is the *config.UntrustedRootError that SessionID stands
 	// in for.
@@ -122,8 +121,11 @@ type sessionFinder interface {
 // and if that has stopped since, the lookup's error is returned: the root
 // must not be used to start another.
 func (l projectLookup) runningSession(ctx context.Context, client sessionFinder) (*ctr.RunningSession, error) {
-	if l.SessionID == "" {
+	if l.Untrusted == nil {
 		return client.FindRunningSession(ctx, l.Root)
+	}
+	if l.SessionID == "" {
+		return nil, fmt.Errorf("cannot verify a sandbox without a session ID: %w", l.Untrusted)
 	}
 	session, err := client.FindRunningSessionByID(ctx, l.SessionID)
 	if err != nil {
@@ -253,8 +255,7 @@ func reportSandboxMemory(ctx context.Context, client *ctr.Client, containerID st
 // resolvedProject is the project of a run or up command.
 type resolvedProject struct {
 	projectLookup
-	// Project is Root with its symlinks resolved. A new session mounts
-	// Project.Real and reads its config from there.
+	// Project retains both the original spelling and the resolved mount source.
 	Project ctr.ProjectRef
 }
 
@@ -304,6 +305,8 @@ func resolveProjectAndUser(ctx context.Context, cmd *cli.Command, client *ctr.Cl
 		u.Image = localImage
 	}
 
+	// Session discovery must use the same host directory as the bind mount.
+	lookup.Root = project.Real
 	return &resolvedProject{projectLookup: lookup, Project: project}, u, nil
 }
 

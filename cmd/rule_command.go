@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -108,7 +109,7 @@ func ruleCommand(action ruleAction, source proxy.Source, discover func(context.C
 				return err
 			}
 			if save {
-				tui.Status("Saved", "to %s", config.DefaultProjectPath(session.configDir()))
+				tui.Status("Saved", "to %s", config.DefaultProjectPath(session.ProjectReal))
 			}
 			return nil
 		},
@@ -123,7 +124,10 @@ func applyRule(live func([]string) ([]string, error), persist func(string, []str
 		return false, err
 	}
 	if save {
-		if err := persist(config.DefaultProjectPath(session.configDir()), entries); err != nil {
+		if session.ProjectReal == "" {
+			return true, errors.New("start a new session to save rules (this session did not record its mounted project directory)")
+		}
+		if err := persist(config.DefaultProjectPath(session.ProjectReal), entries); err != nil {
 			return true, err
 		}
 	}

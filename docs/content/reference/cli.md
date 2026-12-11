@@ -63,8 +63,8 @@ vibepit run [flags] [project-path]
   directory above it that has one, `vibepit` warns and attaches to that
   session without starting a new one. If the directory is a symbolic link,
   `vibepit` looks above the directory that the link points to, not above the
-  link. If that session stops before `vibepit` attaches, `vibepit` refuses to
-  start.
+  link. If that session stops before `vibepit` attaches, or an older sandbox
+  has no session ID to verify, `vibepit` refuses to start.
 - Finding the repository root needs Git 2.13 or later.
 - `vibepit` ignores the `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_TRACE*`
   environment variables when it looks for the repository.
@@ -465,6 +465,11 @@ vibepit allow-http [flags] <domain:port-pattern>...
 |------|------|---------|-------------|
 | `--no-save` | bool | `false` | Don't save the entries to the project config |
 | `--session` | string | | Session ID or project path (skips interactive selection) |
+
+For sessions created by versions that did not record the mounted project
+directory, allow and deny rules still take effect in the running proxy.
+Use `--no-save` for a live-only change. To save rules to the project config,
+start a new session with the current version.
 
 ### Wildcard semantics
 

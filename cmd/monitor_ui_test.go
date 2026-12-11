@@ -1221,8 +1221,9 @@ func TestMonitorScreen_AllowCmd_SourceRouting(t *testing.T) {
 		api := proxy.NewControlAPI(proxy.NewLogBuffer(100), nil, proxy.NewPolicy(httpAllowlist, dnsAllowlist, nil))
 		client := testControlClient(t, api)
 		screen := newMonitorScreen(&SessionInfo{
-			SessionID:  "test123456",
-			ProjectDir: projectDir,
+			SessionID:   "test123456",
+			ProjectDir:  projectDir,
+			ProjectReal: projectDir,
 		}, client, nil)
 
 		return screen, httpAllowlist, dnsAllowlist, projectPath

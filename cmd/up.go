@@ -50,7 +50,7 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 
 	// Check for orphaned containers from a previous failed attempt (e.g.
 	// proxy still running after sandbox crashed).
-	orphanedSessionID, err := client.FindAnySessionContainer(ctx, project.Dir)
+	orphanedSessionID, err := client.FindAnySessionContainer(ctx, project.Real)
 	if err != nil {
 		return err
 	}

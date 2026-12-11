@@ -2,8 +2,12 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bernd/vibepit/config"
@@ -212,6 +216,12 @@ func TestProjectLookupRunningSession(t *testing.T) {
 			want: matched,
 		},
 		{
+			name:          "untrusted root, legacy session without an ID",
+			lookup:        projectLookup{Root: "/proj", Untrusted: untrusted},
+			finder:        fakeSessionFinder{byDir: map[string]*ctr.RunningSession{"/proj": other}},
+			wantUntrusted: true,
+		},
+		{
 			name:          "untrusted root, its session stopped",
 			lookup:        projectLookup{Root: "/proj", SessionID: "matched", Untrusted: untrusted},
 			finder:        fakeSessionFinder{byDir: map[string]*ctr.RunningSession{"/proj": other}},
@@ -230,4 +240,46 @@ func TestProjectLookupRunningSession(t *testing.T) {
 			require.ErrorContains(t, refuseUntrusted(err), "refusing to start")
 		})
 	}
+}
+
+// Move the project link at the first daemon lookup, after up has captured
+// its mount source. Both the running and orphan checks must still use it.
+func TestUpUsesMountedProjectForSessionChecks(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	first, second := filepath.Join(base, "a"), filepath.Join(base, "b")
+	link, next := filepath.Join(base, "current"), filepath.Join(base, "next")
+	require.NoError(t, os.Mkdir(first, 0700))
+	require.NoError(t, os.Mkdir(second, 0700))
+	require.NoError(t, os.Symlink(first, link))
+	require.NoError(t, os.Symlink(second, next))
+	t.Setenv("GIT_CEILING_DIRECTORIES", base)
+
+	const item = `{"Labels":{"vibepit.session-id":%q,"vibepit.project.dir":%q,"vibepit.project.dir.real":%q}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/_ping"):
+			w.Header().Set("API-Version", "1.48")
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("all") == "1" {
+				fmt.Fprintf(w, "["+item+","+item+"]", "second-session", second, second, "first-orphan", first, first)
+				return
+			}
+			if err := os.Rename(next, link); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprintf(w, "["+item+"]", "second-session", second, second)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(server.URL, "http://"))
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("DOCKER_CERT_PATH", "")
+
+	err = UpCommand().Run(t.Context(), []string{"up", link})
+	require.ErrorContains(t, err, "previous session (first-orphan)")
 }

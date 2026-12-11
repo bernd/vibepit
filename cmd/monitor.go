@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 
@@ -21,13 +20,6 @@ type SessionInfo struct {
 	// in ProjectDir may no longer lead to. Empty for sessions that did not
 	// record it.
 	ProjectReal string
-}
-
-// configDir returns the directory whose project config holds the
-// session's rules: the one the session mounted, not whatever ProjectDir
-// leads to now.
-func (s *SessionInfo) configDir() string {
-	return cmp.Or(s.ProjectReal, s.ProjectDir)
 }
 
 func MonitorCommand() *cli.Command {
