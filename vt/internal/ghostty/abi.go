@@ -257,4 +257,5 @@ var Modes = []ModeEntry{
 	{2033, false, false}, // visibility reports
 	{2048, false, false}, // in-band size reports
 	{5522, false, false}, // kitty paste events
+	{9001, false, false}, // win32 input
 }

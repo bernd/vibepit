@@ -28,6 +28,22 @@ func TestQueryAnswers(t *testing.T) {
 		{"XTWINOPS 18t", "\x1b[18t", ""},
 		{"ENQ", "\x05", ""},
 		{"colour scheme 996n", "\x1b[?996n", ""},
+		// The app's own modifyOtherKeys state, which the shadow tracks.
+		{"XTQMODKEYS", "\x1b[?4m", "\x1b[>4;1m"},
+		{"XTQMODKEYS DECRQSS", "\x1bP$q>4m\x1b\\", "\x1bP1$r>4;1m\x1b\\"},
+		// Fixed DEC status reports: no printer, locked UDKs, unknown keyboard
+		// language, no macro space, a zero checksum, no sessions. The locator
+		// answer claims one is ready; an app that asks while a prompt shows
+		// gets that instead of the real terminal's answer.
+		{"DSR printer 15n", "\x1b[?15n", "\x1b[?13n"},
+		{"DSR UDK 25n", "\x1b[?25n", "\x1b[?21n"},
+		{"DSR keyboard 26n", "\x1b[?26n", "\x1b[?27;0n"},
+		{"DSR locator 55n", "\x1b[?55n", "\x1b[?50n"},
+		{"DSR locator type 56n", "\x1b[?56n", "\x1b[?57;0n"},
+		{"DECMSR 62n", "\x1b[?62n", "\x1b[0*{"},
+		{"DECCKSR 63n", "\x1b[?63;1n", "\x1bP1!~0000\x1b\\"},
+		{"DSR data integrity 75n", "\x1b[?75n", "\x1b[?70n"},
+		{"DSR sessions 85n", "\x1b[?85n", "\x1b[?83n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
