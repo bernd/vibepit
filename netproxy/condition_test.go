@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -132,6 +133,12 @@ func TestConditionEnvironment(t *testing.T) {
 		{"duplicate JSON key the condition does not read", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "user", "a": [{"b": 1, "b": 1}]}`}, evalFailed},
 		{"JSON keys that differ in case", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "user", "Role": "admin"}`}, evalFailed},
 		{"JSON keys that differ in a third case", `request.json.k == 1`, testRequest{method: "POST", body: "{\"k\": 1, \"\u212a\": 2}"}, evalFailed},
+		// Go's decoder takes each of these pairs for one key.
+		{"JSON keys that differ in Greek case", `request.json["\u0390"] == 1`, testRequest{method: "POST", body: "{\"\u0390\": 1, \"\u1fd3\": 2}"}, evalFailed},
+		{"JSON keys that differ in a ligature", `request.json["\ufb05"] == 1`, testRequest{method: "POST", body: "{\"\ufb05\": 1, \"\ufb06\": 2}"}, evalFailed},
+		// It does not take these for one, so they are two keys here too.
+		{"JSON keys with a dotted and a dotless i", `request.json.i == 1 && request.json["\u0130"] == 2 && request.json["\u0131"] == 3`,
+			testRequest{method: "POST", body: "{\"i\": 1, \"\u0130\": 2, \"\u0131\": 3}"}, holds},
 		{"JSON that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\": \"\xff\"}"}, evalFailed},
 		{"JSON key that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\xff\": 1}"}, evalFailed},
 		{"data after the JSON value", `has(request.json.role)`, testRequest{method: "POST", body: `{} {}`}, evalFailed},
@@ -214,10 +221,51 @@ func TestGraphQLDocumentInTheURL(t *testing.T) {
 		"/graphql?a=1&query=mutation%7Bx%7D": evalFailed,
 		"/graphql?a=1;query=mutation%7Bx%7D": evalFailed,
 		"/graphql?a=%zz":                     evalFailed,
+		"/graphql?Query=mutation%7Bx%7D":     evalFailed,
+		"/graphql?QUERY=mutation%7Bx%7D":     evalFailed,
+		"/graphql?query[]=mutation%7Bx%7D":   evalFailed,
+		"/graphql?%71uery=mutation%7Bx%7D":   evalFailed,
+		"/graphql?queryId=abc":               holds,
 	} {
 		t.Run(target, func(t *testing.T) {
 			request := testRequest{method: "POST", target: target, body: `{"query": "{ a }"}`}
 			require.Equal(t, want, conditionResult(t, `request.graphql.queryOnly`, request))
+		})
+	}
+}
+
+func TestFoldCase(t *testing.T) {
+	for _, group := range [][]string{
+		{"git-receive-pack", "GIT-RECEIVE-PACK", "Git-Receive-Pac\u212a"},
+		{"s", "S", "\u017f"},
+		{"\u0390", "\u1fd3"},
+		{"\u03b0", "\u1fe3"},
+		{"\ufb05", "\ufb06"},
+		{"\u00e4", "\u00c4"},
+	} {
+		for _, spelling := range group {
+			require.Equal(t, foldCase(group[0]), foldCase(spelling), "%q and %q", group[0], spelling)
+			require.True(t, strings.EqualFold(group[0], spelling))
+		}
+	}
+	for _, pair := range [][2]string{{"i", "\u0130"}, {"i", "\u0131"}, {"a", "b"}, {"ss", "\u00df"}} {
+		require.NotEqual(t, foldCase(pair[0]), foldCase(pair[1]), "%q and %q", pair[0], pair[1])
+	}
+}
+
+// A function CEL does not know would cost one unit a call. Lowering a large
+// string in a loop then ran for seconds before the limit stopped it.
+func TestLowerASCIICountsTowardsTheCostLimit(t *testing.T) {
+	body := `{"list": [` + strings.TrimSuffix(strings.Repeat("0,", 3000), ",") + `], "text": "` + strings.Repeat("A", 50_000) + `"}`
+	request := testRequest{method: "POST", body: body}
+	for _, tc := range []struct{ name, when, want string }{
+		{"once", `request.json.text.lowerAscii().startsWith("aaa")`, holds},
+		{"in a loop", `request.json.list.all(i, request.json.text.lowerAscii().startsWith("aaa"))`, evalFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			require.Equal(t, tc.want, conditionResult(t, tc.when, request))
+			require.Less(t, time.Since(start), time.Second)
 		})
 	}
 }
@@ -281,7 +329,8 @@ func TestConditionsThatFailToLoad(t *testing.T) {
 		`request.params`, `request.params["a"] == 1`, `request.headers.host`, `request.port == "443"`,
 		`request.git.updates.all(u, u.missing)`, `request.git.updates.all(u, u.delete == "yes")`,
 		`request.graphql == true`, `request.graphql.mutation`, `request.git`, `request`, `request.body == ""`,
-		`request.path.matches("[")`, `request.json.force`, // Of CEL's strings extension only lowerAscii is there.
+		`request.path.matches("[")`, `request.json.force`,
+		// Of CEL's strings extension only lowerAscii is there.
 		`request.path.upperAscii() == "/"`, `request.path.trim() == "/"`, `request.port.lowerAscii() == "443"`,
 	} {
 		t.Run(when, func(t *testing.T) {

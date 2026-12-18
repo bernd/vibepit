@@ -24,10 +24,10 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   connection, goes to an address that passed the CIDR check, even if DNS
   changes in between.
   - `TestReconnectRechecksTheWholeAnswer`, `TestCheckedAddressesRemainPinned`.
-- [x] Allows require every path interpretation in scope; `..%2F` traversal
+- [x] Allows require every path reading in scope; `..%2F` traversal
   is blocked; scoped npm names still pass under `/**`.
   - `TestAuthorizationUsesUpstreamPath`.
-- [ ] Credential paths require every path interpretation in scope.
+- [ ] Credential paths require every path reading in scope.
 - [ ] Flow records in the ring buffers and on `/events` contain no query values,
   placeholders, or secret values, including for blocked requests.
 - [ ] Ordinary `http://` proxy requests get the same host admission as
@@ -95,8 +95,9 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   binding origin is an evaluation error in a condition, also when the
   client sent none.
 - [x] `when` case: a condition compares as written, and `lowerAscii` is the
-  only function beyond the CEL standard library.
-  - `TestAuthorizationUsesUpstreamPath`, `TestConditionEnvironment`, `TestConditionsThatFailToLoad`.
+  only function beyond the CEL standard library. Its cost counts towards
+  the limit by the length of the string.
+  - `TestAuthorizationUsesUpstreamPath`, `TestConditionEnvironment`, `TestConditionsThatFailToLoad`, `TestLowerASCIICountsTowardsTheCostLimit`.
 - [x] Methods: an allow matches the methods it lists exactly and a deny
   without regard to case; a rule with methods makes its host inspected; a
   host restricted by method alone has its paths forwarded unread.
@@ -209,7 +210,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   documents, mutations after comments or fragments, and batched arrays. A
   body with a duplicate `query` key, without a `query`, or with a document
   that doesn't parse is an evaluation error, so an allow on it never matches.
-  - `TestGraphQLQueryOnly`, `TestGraphQLDocumentInTheURL`, `TestBodyConditionsThroughTheProxy`. A `query` parameter in the URL is an evaluation error too.
+  - `TestGraphQLQueryOnly`, `TestGraphQLDocumentInTheURL`, `TestBodyConditionsThroughTheProxy`. A `query` parameter in the URL, in any case or as `query[]`, is an evaluation error too.
 - [ ] Secrets never appear in flow records, events, snapshots, API responses, or
   errors.
 - [ ] Injection only within the service's host and path binding; placeholder
@@ -243,7 +244,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   misleading `Content-Type` is still parsed. A pack larger than the cap
   streams upstream without being buffered. Referencing `request.git.updates`
   on a non-push request is an evaluation error.
-  - `TestGitPushConditions`, `TestGitRefNames`, `TestGitPushPackIsNotBuffered`, `TestBodyConditionsThroughTheProxy`, `FuzzGitUpdates`. The push rule is tested as the expression the `github-write` preset will carry; the preset itself is vibepit's. A method or path that is a push only in another case makes `request.git.push` an evaluation error.
+  - `TestGitPushConditions`, `TestGitRefNames`, `TestGitPushPackIsNotBuffered`, `TestBodyConditionsThroughTheProxy`, `FuzzGitUpdates`. The push rule is tested as the expression the `github-write` preset will carry; the preset itself is vibepit's. A request that only some upstreams take for a push makes `request.git.push` an evaluation error: `POST` or the service name in another case, a letter with a third case included, or more after the service name.
 - [ ] HTTP/2 and WebSocket requests through an inspected connection.
   - Partly: HTTP/2 (`TestRequestAuthorization`). Missing: WebSocket.
 - [x] `netproxy` imports no vibepit packages (its own `go.mod` enforces it).

@@ -2,6 +2,7 @@ package netproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -54,7 +55,7 @@ func newUpstreamDialer(cfg upstreamConfig) (*upstreamDialer, error) {
 	cfg.staticHosts = static
 	cfg.gateway = cfg.gateway.Unmap()
 	if cfg.gateway.IsValid() && (!cfg.gateway.Is4() || cfg.gateway.IsUnspecified()) {
-		return nil, fmt.Errorf("gateway requires an IPv4 address")
+		return nil, errors.New("gateway requires an IPv4 address")
 	}
 	var err error
 	cfg.blockCIDRs, err = checkedPrefixes(cfg.blockCIDRs)
@@ -81,7 +82,7 @@ func checkedPrefixes(prefixes []netip.Prefix) ([]netip.Prefix, error) {
 	out := slices.Clone(prefixes)
 	for i, p := range out {
 		if !p.IsValid() {
-			return nil, fmt.Errorf("invalid CIDR prefix")
+			return nil, errors.New("invalid CIDR prefix")
 		}
 		if p.Addr().Is4In6() && p.Bits() >= 96 {
 			out[i] = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)

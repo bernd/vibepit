@@ -9,9 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -48,7 +50,7 @@ var conditionEnv = sync.OnceValues(func() (*cel.Env, error) {
 		// meaning it has in CEL's strings extension. Without it a
 		// condition has no way to compare a path without regard to case,
 		// which a deny has to do.
-		cel.Function("lowerAscii", cel.MemberOverload("string_lower_ascii",
+		cel.Function("lowerAscii", cel.MemberOverload(lowerASCIIOverload,
 			[]*cel.Type{cel.StringType}, cel.StringType,
 			cel.UnaryBinding(func(value ref.Val) ref.Val {
 				return types.String(lowerASCII(string(value.(types.String))))
@@ -70,7 +72,38 @@ const (
 	varUpdates   = "request.git.updates"
 )
 
-// lowerASCII leaves every character outside A-Z as it is. A server that
+const lowerASCIIOverload = "string_lower_ascii"
+
+// A function CEL does not know costs one unit a call whatever it is given,
+// so a condition could lower a whole body in a loop without reaching the
+// limit. Charge by length, as the standard library does for its own string
+// functions.
+func lowerASCIICost(args []ref.Val, _ ref.Val) *uint64 {
+	units := uint64(1)
+	if s, ok := args[0].(types.String); ok {
+		units += uint64(len(s)) / 10
+	}
+	return &units
+}
+
+// foldCase maps a string to the one spelling shared by every string that
+// differs from it only in case. It is the folding of strings.EqualFold, of
+// a regular expression's (?i), and of the keys encoding/json matches, so
+// what one of them takes for equal has equal folds. Use it wherever the
+// proxy has to assume an upstream ignores case.
+func foldCase(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+			least = min(least, folded)
+		}
+		return least
+	}, s)
+}
+
+// lowerASCII is what conditions get as lowerAscii, and it is narrower than
+// foldCase on purpose: the name it shares with CEL's extension promises
+// that. It leaves every character outside A-Z as it is. A server that
 // ignores case in a path does so for these letters; what it does with
 // others is not something a rule can count on.
 func lowerASCII(s string) string {
@@ -106,7 +139,8 @@ func compileCondition(source string) (*condition, error) {
 	}
 	// Optimizing compiles a constant pattern once, here, so a bad one fails
 	// the load and no request pays for compiling it.
-	program, err := env.Program(ast, cel.CostLimit(conditionCostLimit), cel.EvalOptions(cel.OptOptimize))
+	program, err := env.Program(ast, cel.CostLimit(conditionCostLimit), cel.EvalOptions(cel.OptOptimize),
+		cel.CostTrackerOptions(cost.OverloadTracker(lowerASCIIOverload, lowerASCIICost)))
 	if err != nil {
 		return nil, err
 	}
@@ -140,19 +174,12 @@ func newConditionInput(a authority, r *http.Request) *conditionInput {
 		r.Body = b
 		return b
 	})
-	in.params = sync.OnceValue(func() any { return conditionParams(r.URL.RawQuery) })
+	query := sync.OnceValues(func() (url.Values, error) { return url.ParseQuery(r.URL.RawQuery) })
+	in.params = sync.OnceValue(func() any { return conditionParams(query()) })
 	in.headers = sync.OnceValue(func() any { return conditionHeaders(r.Header) })
-	in.json = sync.OnceValue(func() any {
-		data, err := body().all()
-		if err != nil {
-			return types.WrapErr(err)
-		}
-		return orError(parseStrictJSON(data))
-	})
+	in.json = sync.OnceValue(func() any { return orError(readJSON(body())) })
 	in.queryOnly = sync.OnceValue(func() any {
-		// Some servers take the document from the URL when it has one,
-		// whatever the body says.
-		if params, err := url.ParseQuery(r.URL.RawQuery); err != nil || params.Has("query") {
+		if params, err := query(); err != nil || mayCarryGraphQL(params) {
 			return types.NewErr("the URL may carry a GraphQL document")
 		}
 		value := in.json()
@@ -161,16 +188,22 @@ func newConditionInput(a authority, r *http.Request) *conditionInput {
 		}
 		return orError(graphqlQueryOnly(value))
 	})
-	in.updates = sync.OnceValue(func() any {
-		// Only the command list is read, so the pack after it streams
-		// upstream unbuffered.
-		commands, _, err := body().decoded()
-		if err != nil {
-			return types.WrapErr(err)
-		}
-		return orError(parseGitUpdates(commands))
-	})
+	in.updates = sync.OnceValue(func() any { return orError(readGitUpdates(body())) })
 	return in
+}
+
+// Some servers take the document from the URL when it has one, whatever
+// the body says. Which spellings of the parameter a server accepts is not
+// known, so any that a lenient one might read counts.
+func mayCarryGraphQL(params url.Values) bool {
+	query := foldCase("query")
+	for name := range params {
+		name = foldCase(name)
+		if name == query || strings.HasPrefix(name, query+"[") {
+			return true
+		}
+	}
+	return false
 }
 
 func orError[T any](value T, err error) any {
@@ -182,23 +215,32 @@ func orError[T any](value T, err error) any {
 
 var errNotAPush = errors.New("request is not a git push")
 
-const receivePackSuffix = "/git-receive-pack"
+var errMayBeAPush = errors.New("whether the request is a git push depends on how the upstream reads it")
 
-// isPush says whether a request is a git push under one reading of its
-// path. A git server takes a POST to this path for a push whatever else the
-// request says, so nothing else decides it here. Where only the case of the
-// method or the path differs, an upstream that folds case takes the request
-// for a push and one that does not takes it for something else: the answer
-// is then an error, and the updates are still read from the body.
-func isPush(method, path string) (push any, mayBePush bool) {
-	if method == http.MethodPost && strings.HasSuffix(path, receivePackSuffix) {
-		return true, true
+// receivePack is the service a push is sent to, as the last path segment.
+const receivePack = "git-receive-pack"
+
+type pushReading uint8
+
+const (
+	notAPush pushReading = iota
+	// mayBeAPush is a request that names the service in a way only some
+	// upstreams take for a push: in another case, or with more after it.
+	mayBeAPush
+	isAPush
+)
+
+// readPush says whether a request is a git push under one reading of its
+// path. A git server takes a POST to the receive-pack path for a push
+// whatever else the request says, so nothing else decides it here.
+func readPush(method, path string) pushReading {
+	switch {
+	case method == http.MethodPost && strings.HasSuffix(path, "/"+receivePack):
+		return isAPush
+	case foldCase(method) == foldCase(http.MethodPost) && strings.Contains(foldCase(path), foldCase(receivePack)):
+		return mayBeAPush
 	}
-	if strings.EqualFold(method, http.MethodPost) && len(path) >= len(receivePackSuffix) &&
-		strings.EqualFold(path[len(path)-len(receivePackSuffix):], receivePackSuffix) {
-		return types.NewErr("request is a git push only if the upstream ignores case"), true
-	}
-	return false, false
+	return notAPush
 }
 
 // holds evaluates a condition under one reading of the path. An error that
@@ -209,9 +251,18 @@ func (c *condition) holds(in *conditionInput, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	push, mayBePush := isPush(in.request.Method, path)
+	// A request that may be a push has no answer to whether it is one, and
+	// its updates are still read, so a rule that tests for a push before it
+	// reads them lets the request pass only if the updates do.
+	var push any
 	updates := in.updates
-	if !mayBePush {
+	switch readPush(in.request.Method, path) {
+	case isAPush:
+		push = true
+	case mayBeAPush:
+		push = types.WrapErr(errMayBeAPush)
+	default:
+		push = false
 		updates = func() any { return types.WrapErr(errNotAPush) }
 	}
 	value, _, err := c.program.Eval(map[string]any{
@@ -252,8 +303,7 @@ func conditionValues(values map[string][]string) map[string]ref.Val {
 
 // A query string that does not parse cleanly has no reading every upstream
 // shares, so none of its parameters can be read.
-func conditionParams(rawQuery string) any {
-	values, err := url.ParseQuery(rawQuery)
+func conditionParams(values url.Values, err error) any {
 	if err != nil {
 		return types.NewErr("query string does not parse cleanly: %v", err)
 	}

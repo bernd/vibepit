@@ -366,8 +366,10 @@ func TestDecisionNamesItsRule(t *testing.T) {
 			{"alias of a denied host", p.alias(denied, inspected), "r5", "runtime"},
 			{"tunnel to an alias with a path deny", p.alias(restricted, tunneled), set.firstDeny, set.firstDenyLabel},
 		} {
-			require.Equal(t, tc.rule, tc.got.rule, tc.name)
-			require.Equal(t, tc.label, labels[tc.got.rule], tc.name)
+			t.Run(set.firstDeny+" first, "+tc.name, func(t *testing.T) {
+				require.Equal(t, tc.rule, tc.got.rule)
+				require.Equal(t, tc.label, labels[tc.got.rule])
+			})
 		}
 	}
 }
@@ -397,17 +399,17 @@ func TestDenyWinsOverEveryAllow(t *testing.T) {
 			"deny last":  append(slices.Clone(allows), tc.deny),
 		} {
 			t.Run(tc.name+", "+order, func(t *testing.T) {
-				p, origin := testPolicy(t, slices.Clone(rules)...)
+				p, host := testPolicy(t, slices.Clone(rules)...)
 				r := httptest.NewRequest("POST", "/repos/acme/hooks", strings.NewReader(`{"ok": true}`))
-				require.Equal(t, blockedBy(requestDenied), verdict(p.request(origin, r)))
+				require.Equal(t, blockedBy(requestDenied), verdict(p.request(host, r)))
 				// A deny on a body matches a request without one, so the
 				// request that passes carries a body the denies can read.
 				r = httptest.NewRequest("GET", "/other", strings.NewReader(`{"ok": false, "missing": false}`))
-				require.Equal(t, decision{outcome: allowed}, verdict(p.request(origin, r)))
+				require.Equal(t, decision{outcome: allowed}, verdict(p.request(host, r)))
 			})
 		}
 	}
-	p, origin := testPolicy(t, append(slices.Clone(allows), rule{deny: true, origin: "project"})...)
-	require.Equal(t, blockedBy(denied), verdict(p.connection(origin)))
-	require.Equal(t, blockedBy(denied), verdict(p.request(origin, httptest.NewRequest("GET", "/other", nil))))
+	p, host := testPolicy(t, append(slices.Clone(allows), rule{deny: true, origin: "project"})...)
+	require.Equal(t, blockedBy(denied), verdict(p.connection(host)))
+	require.Equal(t, blockedBy(denied), verdict(p.request(host, httptest.NewRequest("GET", "/other", nil))))
 }

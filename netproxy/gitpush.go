@@ -9,13 +9,27 @@ import (
 	"strings"
 )
 
-// A gitUpdate is one ref update of a push, as conditions see it.
+// A gitUpdate is one ref update of a push, as conditions see it. A push
+// gets one decision, so an allow asks about all of its updates and a deny
+// about any. Old is only what the client says the ref pointed to: whether
+// an update is a force push depends on history the proxy does not have, and
+// stays for the server's branch protection to decide.
 type gitUpdate struct {
 	Ref    string `cel:"ref"`
 	Old    string `cel:"old"`
 	New    string `cel:"new"`
 	Create bool   `cel:"create"`
 	Delete bool   `cel:"delete"`
+}
+
+// readGitUpdates reads no more of the body than the command list, so the
+// pack after it streams upstream unbuffered.
+func readGitUpdates(b *peekedBody) ([]gitUpdate, error) {
+	decoded, _, err := b.decoded()
+	if err != nil {
+		return nil, err
+	}
+	return parseGitUpdates(decoded)
 }
 
 // parseGitUpdates reads the command list at the start of a receive-pack

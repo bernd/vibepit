@@ -17,7 +17,9 @@ import (
 )
 
 // What conditions may read of a body, encoded and decoded. A body past it
-// cannot be read, which fails an allow and matches a deny.
+// cannot be read, which fails an allow and matches a deny. A push that
+// updates so many refs that its command list is longer, such as a large
+// mirror push, therefore matches no allow that reads its updates.
 const maxConditionBody = 64 << 10
 
 var errBodyTooLarge = fmt.Errorf("body is larger than %d bytes", maxConditionBody)
@@ -167,10 +169,19 @@ func (b *peekedBody) all() ([]byte, error) {
 	return data, nil
 }
 
-// parseStrictJSON parses strictly. Parsers disagree on a duplicate key (encoding/json
-// takes the last one, and takes keys that differ only in case for one), on
-// invalid UTF-8, and on data after the value, so a body with any of them
-// has no reading every upstream shares.
+// readJSON reads the whole body as one JSON value.
+func readJSON(b *peekedBody) (any, error) {
+	data, err := b.all()
+	if err != nil {
+		return nil, err
+	}
+	return parseStrictJSON(data)
+}
+
+// Parsers disagree on a duplicate key (encoding/json takes the last one,
+// and takes keys that differ only in case for one), on invalid UTF-8, and
+// on data after the value, so a body with any of them has no reading every
+// upstream shares.
 func parseStrictJSON(data []byte) (any, error) {
 	// Valid also bounds the nesting, so the walk below cannot run deep.
 	if !utf8.Valid(data) || !json.Valid(data) {
@@ -194,9 +205,7 @@ func strictJSONValue(dec *json.Decoder) (any, error) {
 				return nil, err
 			}
 			name, _ := key.(string)
-			// Upper then lower maps letters with more than two cases, such
-			// as the Kelvin sign, to one spelling.
-			fold := strings.ToLower(strings.ToUpper(name))
+			fold := foldCase(name)
 			if folded[fold] {
 				return nil, fmt.Errorf("duplicate key %q", name)
 			}

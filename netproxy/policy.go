@@ -273,6 +273,11 @@ func compileRule(rule rule) (compiledRule, error) {
 	return cr, nil
 }
 
+// compilePath compiles a path pattern. "*" matches any run of characters
+// inside one segment and never a "/": alone it matches a whole segment, and
+// "*.git" matches "api.git". "**" matches zero or more whole segments and
+// stands alone in its segment. There is no "?", no character class, and no
+// escape, and a pattern never matches a query string. A deny ignores case.
 func compilePath(pattern string, deny bool) (*regexp.Regexp, error) {
 	if !strings.HasPrefix(pattern, "/") || strings.Contains(pattern, "//") || strings.ContainsAny(pattern, "{}\x00") {
 		return nil, fmt.Errorf("invalid expanded path pattern %q", pattern)

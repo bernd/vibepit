@@ -97,6 +97,23 @@ func TestGitPushConditions(t *testing.T) {
 			testRequest{method: "post", target: receivePack, body: pushBody(idA + " " + idB + " refs/heads/main")}, evalFailed},
 		{"other branch with a lower-case method", `request.git.push && request.git.updates.exists(u, u.ref == "refs/heads/main")`,
 			testRequest{method: "post", target: receivePack, body: pushBody(idA + " " + idB + " refs/heads/dev")}, doesNot},
+		// The Kelvin sign is a third case of the letter k.
+		{"deletion to a path in a third case behind the push test", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: "/acme/api.git/git-receive-pac%E2%84%AA", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion to a path in a third case", `request.git.push && request.git.updates.exists(u, u.delete)`,
+			testRequest{method: "POST", target: "/acme/api.git/git-receive-pac%E2%84%AA", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		// An upstream may trim what follows the service name, or cut it
+		// off as a parameter.
+		{"deletion to a path with a trailing space", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: receivePack + "%20", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion to a path with an encoded parameter", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: receivePack + "%3Bx", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion to a path with an encoded question mark", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: receivePack + "%3Fx", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion to a path with a trailing dot", `request.git.push && request.git.updates.exists(u, u.delete)`,
+			testRequest{method: "POST", target: receivePack + ".", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"branch update to a path with a trailing space", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: receivePack + "%20", body: pushBody(idA + " " + idB + " refs/heads/main")}, holds},
 		{"another method in any case is not a push", `request.git.push`, testRequest{method: "put", target: receivePack}, doesNot},
 
 		{"gzip", branchesOnly, testRequest{method: "POST", target: receivePack, header: http.Header{"Content-Encoding": {"gzip"}}, body: gzipped(t, pushBody(idA+" "+idB+" refs/heads/main"))}, holds},

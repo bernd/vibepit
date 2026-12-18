@@ -71,7 +71,7 @@ A rule that constrains the requests sent to a host, which makes connections to t
 _Avoid_: Path rule, inspection rule
 
 **Condition**:
-A boolean expression on a request rule that must hold for the rule to match a request.
+A boolean expression on a request rule that must hold for the rule to match a request. It narrows its rule and never decides which hosts the rule covers.
 _Avoid_: Expression, filter, `when` clause
 
 **Path reading**:
