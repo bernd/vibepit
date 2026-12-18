@@ -404,16 +404,15 @@ Most of these are denial of service in Envoy. Here the client is the sandbox, an
   resolved them. A path with a `.` or `..` segment, `//`, or a NUL is blocked
   under both interpretations of `%2F` and `%5C`, never rewritten.
   - Partly: `TestAuthorizationUsesUpstreamPath` and the path cases in `policy_test.go` cover `..`, `..%2F`, `..%5C`, `//`, and `%00`. Missing: the same cases through HTTP/2 `:path` and through a plain `http://` proxy request.
-- [ ] **Path parameters** (CVE-2026-73551 GHSA-2w8w-rfw7-8gg4; CVE-2026-73511
+- [x] **Path parameters** (CVE-2026-73551 GHSA-2w8w-rfw7-8gg4; CVE-2026-73511
   GHSA-m745-gh6x-349x; CVE-2026-73553 GHSA-77x5-xqjg-hprq): servlet
   containers strip `;name=value` from every segment before they resolve the
   path, so `/public/..;x=1/admin` is `/admin` to them and `/admin;x` gets past
-  a deny on `/admin`. Not decided, and today both requests pass the dot-segment
-  check. Proposed: a segment that is `.` or `..` before its first `;` is
-  blocked like a bare one, and the path with the parameters stripped from
-  every segment is a third interpretation, so an allow must match it too and a
-  deny matches on any. Test `/..;/`, `/.;x/`, `/admin;x`, `/a;x/b`, and
-  `%3B`, which stays a literal.
+  a deny on `/admin`. The path with the parameters cut from every segment is
+  a further reading: an allow must match it and the path as sent, a deny
+  matches on either, and a segment that is `.`, `..`, or empty once cut is
+  blocked. `%3B` is a literal and cuts nothing.
+  - `TestAuthorizationUsesUpstreamPath`, `TestUncheckablePathHasItsOwnCode`.
 - [ ] **A `#` in the request target** (CVE-2021-32779 GHSA-r222-74fw-jqr9):
   Envoy kept `#fragment` as part of the path, so `/admin#x` missed a rule
   on `/admin` while the backend dropped the fragment. `net/http` keeps the

@@ -2,6 +2,8 @@
 
 When a decision depends on a path pattern, the proxy computes two readings of the request path: one with `%2F` and `%5C` kept inside their segment, one with them decoded as separators. An upstream router may use either. An allow, and a credential's inject paths, match only if **every** reading is in scope. A deny matches if **any** reading matches. A path with `.` or `..` segments, `//`, or NUL in either reading is blocked, not rewritten, and the original bytes are forwarded so signed URLs keep working.
 
+Path parameters add readings the same way. Servlet containers cut each segment at its first `;` before they resolve the path, so the path with every segment cut is read as well, under both readings of the separators. Only a literal `;` cuts; `%3B` is a character of the segment.
+
 Allows match case-sensitively and denies case-insensitively, for the same reason: when unsure how the upstream reads a path, an allow must not widen and a deny must not narrow.
 
 ## Considered options
@@ -13,4 +15,5 @@ Allows match case-sensitively and denies case-insensitively, for the same reason
 
 - Normalization applies only where a path pattern decides. Other inspected requests are forwarded untouched.
 - Patterns are written in decoded form and have no escape, so a path containing `*`, `{`, or `}` can't be written as a literal pattern. Anything that turns an observed path into a rule must not treat such a path as a literal.
+- An allow on `/public` does not cover `/public;jsessionid=1`: the path as sent is still a reading, and an allow needs every reading. A rule set for a server that uses path parameters allows them with a pattern such as `/public*`.
 - A single trailing slash is ignored on pattern and path, because servers commonly treat the two as one page and a deny has to cover both.

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -276,13 +277,39 @@ func quotePathFragments(segment string) []string {
 
 var protectSeparators = strings.NewReplacer("%2f", "%252f", "%2F", "%252F", "%5c", "%255c", "%5C", "%255C")
 
-// Routers differ on whether an encoded separator splits a segment. Construct
-// both policy inputs without changing the URL that will be forwarded.
+var decodeSeparators = strings.NewReplacer("%2f", "/", "%2F", "/", "%5c", "/", "%5C", "/")
+
+// Routers differ on whether an encoded separator splits a segment, and on
+// whether a segment ends at its first ";". Construct every reading as a
+// policy input without changing the URL that will be forwarded.
 func pathInterpretations(u *url.URL) ([]string, bool) {
 	raw := u.EscapedPath()
 	if raw == "" {
 		raw = "/"
 	}
+	paths, ok := separatorInterpretations(nil, raw)
+	// Only a literal ";" starts parameters, so they are cut before decoding.
+	// A router that decodes separators first sees other segments to cut.
+	if ok && strings.Contains(raw, ";") {
+		for _, stripped := range []string{withoutParameters(raw), withoutParameters(decodeSeparators.Replace(raw))} {
+			if paths, ok = separatorInterpretations(paths, stripped); !ok {
+				break
+			}
+		}
+	}
+	return paths, ok
+}
+
+func withoutParameters(raw string) string {
+	segments := strings.Split(raw, "/")
+	for i, segment := range segments {
+		segments[i], _, _ = strings.Cut(segment, ";")
+	}
+	return strings.Join(segments, "/")
+}
+
+// separatorInterpretations appends the readings of raw that paths lacks.
+func separatorInterpretations(paths []string, raw string) ([]string, bool) {
 	protected, err := url.PathUnescape(protectSeparators.Replace(raw))
 	if err != nil {
 		return nil, false
@@ -291,11 +318,7 @@ func pathInterpretations(u *url.URL) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	paths := []string{protected}
-	if split := strings.ReplaceAll(decoded, "\\", "/"); split != protected {
-		paths = append(paths, split)
-	}
-	for i, path := range paths {
+	for _, path := range []string{protected, strings.ReplaceAll(decoded, "\\", "/")} {
 		if !strings.HasPrefix(path, "/") || strings.Contains(path, "//") || strings.ContainsRune(path, 0) {
 			return nil, false
 		}
@@ -305,7 +328,10 @@ func pathInterpretations(u *url.URL) ([]string, bool) {
 			}
 		}
 		if path != "/" {
-			paths[i] = strings.TrimSuffix(path, "/")
+			path = strings.TrimSuffix(path, "/")
+		}
+		if !slices.Contains(paths, path) {
+			paths = append(paths, path)
 		}
 	}
 	return paths, true

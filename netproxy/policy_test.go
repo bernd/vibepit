@@ -34,6 +34,18 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 		{"allow trailing slash on path", "/public/", []rule{{paths: []string{"/public"}}}, true},
 		{"allow trailing slash on pattern", "/public", []rule{{paths: []string{"/public/"}}}, true},
 		{"two trailing slashes", "/public//", []rule{{paths: []string{"/public"}}}, false},
+		{"deny sees path without parameters", "/admin;x", []rule{{}, {deny: true, paths: []string{"/admin"}}}, false},
+		{"deny sees path with parameters", "/admin;x", []rule{{}, {deny: true, paths: []string{"/admin;x"}}}, false},
+		{"deny sees parameters stripped mid-path", "/a;x=1/b", []rule{{}, {deny: true, paths: []string{"/a/b"}}}, false},
+		{"deny sees parameters after encoded separator", "/a;x%2Fb", []rule{{}, {deny: true, paths: []string{"/a/b"}}}, false},
+		{"deny sees parameters cut at raw segment", "/admin;x%2Fy", []rule{{}, {deny: true, paths: []string{"/admin"}}}, false},
+		{"allow needs path with parameters", "/public;x", []rule{{paths: []string{"/public"}}}, false},
+		{"allow needs path without parameters", "/public;x", []rule{{paths: []string{"/public;x"}}}, false},
+		{"allow covers both parameter readings", "/public;x", []rule{{paths: []string{"/public", "/public;x"}}}, true},
+		{"parameters under recursive allow", "/files/a;v=1/b", []rule{{paths: []string{"/files/**"}}}, true},
+		{"when sees path without parameters", "/admin;x", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, false},
+		{"encoded semicolon is a literal", "/admin%3Bx", []rule{{}, {deny: true, paths: []string{"/admin"}}}, true},
+		{"encoded semicolon matches its pattern", "/a%3Bb", []rule{{paths: []string{"/a;b"}}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, origin := testPolicy(t, tc.rules...)
@@ -181,6 +193,13 @@ func TestUncheckablePathHasItsOwnCode(t *testing.T) {
 		"/a/..%2Fb":  blockedBy(requestInvalidPath),
 		"/a/..%5Cb":  blockedBy(requestInvalidPath),
 		"/a%2F..%2F": blockedBy(requestInvalidPath),
+		"/a/..;/b":   blockedBy(requestInvalidPath),
+		"/a/..;x=1/": blockedBy(requestInvalidPath),
+		"/a/.;x/b":   blockedBy(requestInvalidPath),
+		"/a/;x/b":    blockedBy(requestInvalidPath),
+		"/a%2F..;x":  blockedBy(requestInvalidPath),
+		"/a/..%3Bx":  {outcome: allowed},
+		"/a;x/b;y":   {outcome: allowed},
 	} {
 		u, err := url.ParseRequestURI(path)
 		require.NoError(t, err)
