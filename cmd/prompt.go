@@ -422,8 +422,8 @@ func loggedPrompt(logf func(format string, args ...any), prompt promptFunc) prom
 
 // sessionInfoForRunning builds the SessionInfo for an already running
 // session from the proxy container's published control port.
-func sessionInfoForRunning(ctx context.Context, client *ctr.Client, sessionID, projectDir string) (*SessionInfo, error) {
-	proxyID, err := client.FindProxyContainerID(ctx, sessionID)
+func sessionInfoForRunning(ctx context.Context, client *ctr.Client, session *ctr.RunningSession) (*SessionInfo, error) {
+	proxyID, err := client.FindProxyContainerID(ctx, session.SessionID)
 	if err != nil {
 		return nil, fmt.Errorf("find proxy container: %w", err)
 	}
@@ -431,5 +431,10 @@ func sessionInfoForRunning(ctx context.Context, client *ctr.Client, sessionID, p
 	if err != nil {
 		return nil, fmt.Errorf("find control port: %w", err)
 	}
-	return &SessionInfo{ControlPort: strconv.Itoa(port), SessionID: sessionID, ProjectDir: projectDir}, nil
+	return &SessionInfo{
+		ControlPort: strconv.Itoa(port),
+		SessionID:   session.SessionID,
+		ProjectDir:  session.ProjectDir,
+		ProjectReal: session.Project.Real,
+	}, nil
 }

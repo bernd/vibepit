@@ -51,7 +51,7 @@ func makeApproveSetup(t *testing.T, entries ...proxy.LogEntry) *approveFixture {
 	require.NoError(t, os.WriteFile(projectPath, []byte("presets:\n  - default\n"), 0o644))
 
 	tp := newTestProxy(t)
-	session := &SessionInfo{SessionID: "test123456", ProjectDir: projectDir}
+	session := &SessionInfo{SessionID: "test123456", ProjectDir: projectDir, ProjectReal: projectDir}
 	s := newApproveScreen(session, tp.client, q)
 	w := tui.NewWindow(&tui.HeaderInfo{ProjectDir: projectDir, SessionID: session.SessionID}, s)
 	clock := &stepClock{now: approveEpoch}

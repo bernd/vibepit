@@ -48,7 +48,7 @@ func sessionDir(sessionID string) string {
 // matchSession reports whether a proxy session matches the given filter string,
 // comparing against both SessionID and ProjectDir.
 func matchSession(ps ctr.ProxySession, filter string) bool {
-	return ps.SessionID == filter || ps.ProjectDir == filter
+	return ps.SessionID == filter || ps.Project.Matches(filter)
 }
 
 // discoverSession finds running vibepit proxy containers and returns connection
@@ -92,6 +92,7 @@ func sessionInfoFromProxy(ps ctr.ProxySession) *SessionInfo {
 		ControlPort: ps.ControlPort,
 		SessionID:   ps.SessionID,
 		ProjectDir:  ps.ProjectDir,
+		ProjectReal: ps.Project.Real,
 	}
 }
 

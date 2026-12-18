@@ -6,8 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -268,19 +266,4 @@ func dedup(slices ...[]string) []string {
 		}
 	}
 	return result
-}
-
-// FindProjectRoot returns the Git repository root for the given path, or the
-// path itself if it is not inside a Git repository.
-func FindProjectRoot(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	if out, err := exec.Command("git", "-C", abs, "rev-parse", "--show-toplevel").Output(); err == nil {
-		if root := strings.TrimSpace(string(out)); root != "" {
-			return root, nil
-		}
-	}
-	return abs, nil
 }

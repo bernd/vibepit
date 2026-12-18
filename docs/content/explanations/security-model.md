@@ -116,6 +116,15 @@ Vibepit is not VM-level isolation. The sandbox container shares the host kernel,
 
 Vibepit is defense in depth, a set of independent controls that each reduce risk. It is not absolute containment. For workloads that need stronger isolation, run Vibepit inside a VM.
 
+### The project directory decides the next session
+
+The sandbox can write everything in the project directory, and Vibepit reads that directory when it starts the next session. Vibepit checks the repository root that Git reports against the filesystem, and it hides the project root's `.vibepit` directory inside the sandbox. Two gaps remain:
+
+- **A wider mount in a nested repository.** If the project is a repository inside another repository's work tree, such as a linked worktree below the main checkout, a nested clone, or a submodule, the sandbox can delete the project's `.git` entry. Git then reports the enclosing repository, and the next session started in that directory mounts the enclosing repository.
+- **A network config in a subdirectory.** Vibepit hides only the `.vibepit` directory of the project root. The sandbox can create a repository in a subdirectory and write a `.vibepit/network.yaml` there. A session started later from that subdirectory uses it as its project root and loads that file without the first-run setup.
+
+Until Vibepit records project roots outside the project directory, check the project path that `vibepit` prints when a session starts if you work in a nested repository, and start sessions from the project root.
+
 ### Container runtimes and VM boundaries
 
 Some container runtimes run containers inside a lightweight Linux VM:

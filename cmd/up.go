@@ -25,31 +25,32 @@ func UpCommand() *cli.Command {
 func UpAction(ctx context.Context, cmd *cli.Command) error {
 	tui.PrintHeader()
 
-	projectRoot, u, err := resolveProjectAndUser(cmd)
-	if err != nil {
-		return err
-	}
-
 	client, err := ctr.NewClient(ctr.WithDebug(cmd.Bool(debugFlag)))
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	// Idempotent: if a session is already running for this project, exit early.
-	existing, err := client.FindRunningSession(ctx, projectRoot)
+	resolved, u, err := resolveProjectAndUser(ctx, cmd, client)
 	if err != nil {
 		return err
 	}
+	project := resolved.Project
+
+	// Idempotent: if a session is already running for this project, exit early.
+	existing, err := resolved.runningSession(ctx, client)
+	if err != nil {
+		return refuseUntrusted(err)
+	}
 	if existing != nil {
 		warnIgnoredSandboxFlags(cmd)
-		tui.Status("Session", "already running for %s", projectRoot)
+		tui.Status("Session", "already running for %s", existing.ProjectDir)
 		return nil
 	}
 
 	// Check for orphaned containers from a previous failed attempt (e.g.
 	// proxy still running after sandbox crashed).
-	orphanedSessionID, err := client.FindAnySessionContainer(ctx, projectRoot)
+	orphanedSessionID, err := client.FindAnySessionContainer(ctx, project.Real)
 	if err != nil {
 		return err
 	}
@@ -57,7 +58,7 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("a previous session (%s) left orphaned containers — run 'vibepit down' first", orphanedSessionID)
 	}
 
-	infra, cleanups, err := startSessionInfra(ctx, cmd, client, projectRoot, u, infraOptions{Daemon: true})
+	infra, cleanups, err := startSessionInfra(ctx, cmd, client, project, u, infraOptions{Daemon: true})
 	succeeded := false
 	defer func() {
 		if !succeeded {
@@ -84,8 +85,8 @@ func UpAction(ctx context.Context, cmd *cli.Command) error {
 	hostKeyPath := filepath.Join(infra.SessionDir, SSHHostPrivFile)
 	hostPubPath := filepath.Join(infra.SessionDir, SSHHostPubFile)
 
-	tui.Status("Creating", "sandbox container in %s", projectRoot)
-	sandboxCfg := infra.baseSandboxConfig(projectRoot, u)
+	tui.Status("Creating", "sandbox container in %s", project.Dir)
+	sandboxCfg := infra.baseSandboxConfig(project, u)
 	sandboxCfg.SandboxIP = infra.NetworkInfo.SandboxIP
 	sandboxCfg.Daemon = true
 	sandboxCfg.DaemonBinaryPath = infra.SelfBinary

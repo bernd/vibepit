@@ -106,22 +106,28 @@ func printPaths(w io.Writer, entries []pathEntry, name string) error {
 	// Resolve every path before printing so an error doesn't leave a
 	// partial listing behind.
 	paths := make([]string, len(entries))
+	notes := make([]string, len(entries))
 	for i, e := range entries {
 		p, err := e.path()
-		if err != nil {
+		// A project root that git can't be trusted about leaves one
+		// path unknown. The others are what someone looking into that
+		// needs to see.
+		if _, ok := errors.AsType[*config.UntrustedRootError](err); ok {
+			paths[i], notes[i] = "unknown", err.Error()
+			continue
+		} else if err != nil {
 			return err
 		}
-		paths[i] = p
-	}
-	for i, e := range entries {
-		p := paths[i]
-		line := labelStyle.Render(fmt.Sprintf("%-*s", width, e.label)) + "  " + p
 		// A missing file is normal (vibepit creates them on demand), but
 		// worth showing when someone wonders why their config is ignored.
 		// So is a path vibepit can't read, which makes commands that load
 		// it fail.
-		if note := statNote(p); note != "" {
-			line += " " + noteStyle.Render("("+note+")")
+		paths[i], notes[i] = p, statNote(p)
+	}
+	for i, e := range entries {
+		line := labelStyle.Render(fmt.Sprintf("%-*s", width, e.label)) + "  " + paths[i]
+		if notes[i] != "" {
+			line += " " + noteStyle.Render("("+notes[i]+")")
 		}
 		if _, err := lipgloss.Fprintln(w, line); err != nil {
 			return err
