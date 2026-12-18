@@ -50,6 +50,11 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   bodiless responses on kept-alive connections, trailers, SSE streaming,
   connection close, cancellation, hop-by-hop headers, malformed targets,
   certificates, and timeouts. The suite also runs under the race detector.
+- [ ] Envoy's security advisories are sorted into those that apply to a
+  forward proxy built on the standard library and those that don't, with the
+  reason, in a section of this checklist, and every one that applies has a
+  test: request smuggling, header and path normalization, `CONNECT`
+  handling, HTTP/2 resets and floods. The section is not written yet.
 - [x] A coalesced HTTP/2 request for another host gets a 421.
   - `TestInspectedConnectionServesOnlyItsAuthority`.
 - [ ] Event stream: a client that applies the snapshot and then every change
