@@ -48,9 +48,11 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 		{"parameters under recursive allow", "/files/a;v=1/b", []rule{{paths: []string{"/files/**"}}}, true},
 		{"when sees path without parameters", "/admin;x", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, false},
 		{"encoded semicolon is a literal", "/admin%3Bx", []rule{{}, {deny: true, paths: []string{"/admin"}}}, true},
-		// Nothing can make a comparison in a condition ignore case, so a
-		// deny by path belongs in a path pattern.
+		// A condition compares as written. A deny by path belongs in a
+		// path pattern, or lowers the path first.
 		{"condition compares the path as written", "/ADMIN", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, true},
+		{"condition on the path in lower case", "/ADMIN", []rule{{}, {deny: true, when: `request.path.lowerAscii() == "/admin"`}}, false},
+		{"condition on a decoded path in lower case", "/%41dmin%2FX", []rule{{}, {deny: true, when: `request.path.lowerAscii().startsWith("/admin/")`}}, false},
 		{"deny pattern ignores case", "/ADMIN", []rule{{}, {deny: true, paths: []string{"/admin"}}}, false},
 		{"deny sees a star as a character", "/admin/*", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},
 		{"deny sees an encoded star", "/admin/%2A", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},
@@ -333,39 +335,39 @@ func TestDecisionNamesItsRule(t *testing.T) {
 
 	for _, set := range []struct {
 		rules []rule
-		// The first request deny on the origin, which blocks a tunnel to
+		// The first request deny on the restricted host, which blocks a tunnel to
 		// an alias of it.
-		firstDeny, firstDenyOrigin string
+		firstDeny, firstDenyLabel string
 	}{{rules, "r3", "global"}, {added, "r6", "runtime"}} {
 		p, err := compilePolicy(set.rules, nil)
 		require.NoError(t, err)
-		origins := make(map[string]string)
+		labels := make(map[string]string)
 		for _, listed := range p.rules() {
-			origins[listed.rule.id] = listed.rule.origin
+			labels[listed.rule.id] = listed.rule.origin
 		}
-		origin, _ := parseAuthority("origin.test:443", "")
+		restricted, _ := parseAuthority("origin.test:443", "")
 		tunnel, _ := parseAuthority("tunnel.test:443", "")
 		denied, _ := parseAuthority("denied.test:443", "")
 		for _, tc := range []struct {
-			name         string
-			got          decision
-			rule, origin string
+			name        string
+			got         decision
+			rule, label string
 		}{
-			{"path allow", p.request(origin, httptest.NewRequest("GET", "/public/a", nil)), "r1", "preset:example"},
-			{"first of two allows", p.request(origin, httptest.NewRequest("POST", "/public/a", nil)), "r1", "preset:example"},
-			{"method allow", p.request(origin, httptest.NewRequest("POST", "/other", nil)), "r2", "project"},
-			{"path deny", p.request(origin, httptest.NewRequest("POST", "/public/SECRET", nil)), "r3", "global"},
-			{"no rule", p.request(origin, httptest.NewRequest("GET", "/other", nil)), "", ""},
-			{"inspected connection", p.connection(origin), "r1", "preset:example"},
+			{"path allow", p.request(restricted, httptest.NewRequest("GET", "/public/a", nil)), "r1", "preset:example"},
+			{"first of two allows", p.request(restricted, httptest.NewRequest("POST", "/public/a", nil)), "r1", "preset:example"},
+			{"method allow", p.request(restricted, httptest.NewRequest("POST", "/other", nil)), "r2", "project"},
+			{"path deny", p.request(restricted, httptest.NewRequest("POST", "/public/SECRET", nil)), "r3", "global"},
+			{"no rule", p.request(restricted, httptest.NewRequest("GET", "/other", nil)), "", ""},
+			{"inspected connection", p.connection(restricted), "r1", "preset:example"},
 			{"tunneled connection", p.connection(tunnel), "r4", "cli"},
 			{"request to a whole-host allow", p.request(tunnel, httptest.NewRequest("GET", "/", nil)), "r4", "cli"},
 			{"host deny", p.connection(denied), "r5", "runtime"},
 			{"request to a denied host", p.request(denied, httptest.NewRequest("GET", "/", nil)), "r5", "runtime"},
 			{"alias of a denied host", p.alias(denied, inspected), "r5", "runtime"},
-			{"tunnel to an alias with a path deny", p.alias(origin, tunneled), set.firstDeny, set.firstDenyOrigin},
+			{"tunnel to an alias with a path deny", p.alias(restricted, tunneled), set.firstDeny, set.firstDenyLabel},
 		} {
 			require.Equal(t, tc.rule, tc.got.rule, tc.name)
-			require.Equal(t, tc.origin, origins[tc.got.rule], tc.name)
+			require.Equal(t, tc.label, labels[tc.got.rule], tc.name)
 		}
 	}
 }

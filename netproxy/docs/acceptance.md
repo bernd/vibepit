@@ -24,9 +24,10 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   connection, goes to an address that passed the CIDR check, even if DNS
   changes in between.
   - `TestReconnectRechecksTheWholeAnswer`, `TestCheckedAddressesRemainPinned`.
-- [ ] Allows and credential paths require every path interpretation in scope;
-  `..%2F` traversal is blocked; scoped npm names still pass under `/**`.
-  - Partly: allows under both interpretations, the `..%2F` traversal, a scoped npm name (`TestAuthorizationUsesUpstreamPath`). Missing: credential paths.
+- [x] Allows require every path interpretation in scope; `..%2F` traversal
+  is blocked; scoped npm names still pass under `/**`.
+  - `TestAuthorizationUsesUpstreamPath`.
+- [ ] Credential paths require every path interpretation in scope.
 - [ ] Flow records in the ring buffers and on `/events` contain no query values,
   placeholders, or secret values, including for blocked requests.
 - [ ] Ordinary `http://` proxy requests get the same host admission as
@@ -89,7 +90,13 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   receives, as the client sent them; a header the proxy or its transport
   removes, rewrites, or sets is an evaluation error whether or not the
   client sent it, and so is one named in the request's `Connection` header.
-  - `TestHeaderConditionsReadWhatTheUpstreamReceives`, `TestConditionEnvironment`. Missing: service credential headers, which come with secrets.
+  - `TestHeaderConditionsReadWhatTheUpstreamReceives`, `TestConditionEnvironment`.
+- [ ] `when` credential headers: a service's credential header on an active
+  binding origin is an evaluation error in a condition, also when the
+  client sent none.
+- [x] `when` case: a condition compares as written, and `lowerAscii` is the
+  only function beyond the CEL standard library.
+  - `TestAuthorizationUsesUpstreamPath`, `TestConditionEnvironment`, `TestConditionsThatFailToLoad`.
 - [x] Methods: an allow matches the methods it lists exactly and a deny
   without regard to case; a rule with methods makes its host inspected; a
   host restricted by method alone has its paths forwarded unread.
@@ -184,8 +191,12 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [ ] `netproxy` works without its HTTP control API through the Go API alone.
 - [x] Hosts without request rules or secrets are tunneled, not inspected.
   - `TestWholeHostTLSIsEndToEnd`.
-- [ ] Deny wins over every allow, including preset and secret rules.
-  - Partly: host and request denies over every allow, for connections, requests, and aliases, whatever the origin and order of the rules; a preset's rules reach `netproxy` as rules with an origin (`TestPolicyDecisions`, `TestDenyWinsOverEveryAllow`, `TestRequestAuthorization`). Missing: secret rules.
+- [x] Deny wins over every allow, whatever the origin and order of the
+  rules, for connections, requests, and aliases. A preset's rules reach
+  `netproxy` as rules with an origin, so this covers them.
+  - `TestPolicyDecisions`, `TestDenyWinsOverEveryAllow`, `TestRequestAuthorization`.
+- [ ] Deny wins over a grant: a request a deny matches is blocked and carries
+  no credential.
 - [x] Path normalization blocks; case rules for allows vs denies; a single
   trailing slash is ignored on pattern and path for allows and denies, and
   `//` is still blocked.
@@ -588,9 +599,10 @@ Most of these are denial of service in Envoy. Here the client is the sandbox, an
   CVE-2024-32976 GHSA-7wp5-c2vq-4f8m, a decoder looping on trailing input):
   the body cap counts decoded bytes and is checked while decoding. Test a
   gzip-encoded push command list and a gzip-encoded JSON body that inflate
-  past the cap, and one with bytes after the end of the stream: each is a
-  parse error, with memory bounded by the cap.
-  - `TestConditionEnvironment`, `TestGitPushConditions`, `TestBodyConditionsThroughTheProxy`. Bytes after the stream are an error for a JSON body; a push is read only to the end of its command list.
+  past the cap, and a JSON body with bytes after the end of the stream: each
+  is a parse error, with memory bounded by the cap. A push is read only to
+  the end of its command list, so nothing after it is decoded at all.
+  - `TestConditionEnvironment`, `TestGitPushConditions`, `TestBodyConditionsThroughTheProxy`.
 - [x] **Hostile JSON** (CVE-2026-48042 GHSA-f24p-rxw2-g6pv, a stack overflow
   on deep nesting; CVE-2024-34363 GHSA-g979-ph9j-5gg4, a crash on truncated
   UTF-8): test a body nested 100,000 deep and one with invalid UTF-8 in a

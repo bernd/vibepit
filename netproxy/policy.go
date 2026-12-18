@@ -1,6 +1,7 @@
 package netproxy
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -93,11 +94,11 @@ func (r *compiledRule) readsPath() bool {
 	return r.paths != nil || r.when != nil && r.when.readsPath
 }
 
-// host decides what every request to the host shares: a whole-host deny
+// admission decides what every request to the host shares: a whole-host deny
 // blocks it, and without an allow that can match nothing is admitted. The
 // decision is not blocked when the host is admitted; its rule is then the
 // first allow.
-func (h hostRules) host() decision {
+func (h hostRules) admission() decision {
 	var admitting *compiledRule
 	for i := range h {
 		r := &h[i]
@@ -122,11 +123,14 @@ func (h hostRules) readsPath() bool {
 	return slices.ContainsFunc(h, func(r compiledRule) bool { return r.readsPath() })
 }
 
+// pathUnread stands for the one reading of a path no rule of the host reads.
+const pathUnread = ""
+
 // connection decides a CONNECT, which must choose between a tunneled and an
 // inspected connection before any request is visible.
 func (p *policy) connection(a authority) decision {
 	h := p.hosts[a]
-	d := h.host()
+	d := h.admission()
 	if d.outcome == blocked {
 		return d
 	}
@@ -144,13 +148,13 @@ func (p *policy) connection(a authority) decision {
 // read, so the request can still be forwarded whole.
 func (p *policy) request(a authority, r *http.Request) decision {
 	h := p.hosts[a]
-	d := h.host()
+	d := h.admission()
 	if d.outcome == blocked || !h.requiresInspection() {
 		return d
 	}
 	// The path is read only where a decision depends on it. Other
 	// requests are forwarded as they came.
-	paths := []string{""}
+	paths := []string{pathUnread}
 	if h.readsPath() {
 		var ok bool
 		if paths, ok = pathReadings(r.URL); !ok {
@@ -238,7 +242,7 @@ func compileRule(rule rule) (compiledRule, error) {
 	cr := compiledRule{id: rule.id, deny: rule.deny}
 	if rule.methods != nil {
 		if len(rule.methods) == 0 {
-			return compiledRule{}, fmt.Errorf("methods: empty list")
+			return compiledRule{}, errors.New("methods: empty list")
 		}
 		cr.methods = make([]string, 0, len(rule.methods))
 	}

@@ -60,17 +60,22 @@ type peekReader struct {
 }
 
 func (r *peekReader) Read(p []byte) (int, error) {
-	b := r.body
+	n, err := r.body.peekAt(p, r.offset)
+	r.offset += n
+	return n, err
+}
+
+// peekAt reads from offset, taking more from the source when the peeked
+// bytes end there.
+func (b *peekedBody) peekAt(p []byte, offset int) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	for r.offset == len(b.peeked) && b.err == nil {
+	for offset == len(b.peeked) && b.err == nil {
 		b.fill(len(p))
 	}
-	if r.offset < min(len(b.peeked), maxConditionBody) {
-		n := copy(p, b.peeked[r.offset:min(len(b.peeked), maxConditionBody)])
-		r.offset += n
-		return n, nil
+	if readable := min(len(b.peeked), maxConditionBody); offset < readable {
+		return copy(p, b.peeked[offset:readable]), nil
 	}
 	return 0, b.err
 }
@@ -162,15 +167,11 @@ func (b *peekedBody) all() ([]byte, error) {
 	return data, nil
 }
 
-// json parses strictly. Parsers disagree on a duplicate key (encoding/json
+// parseStrictJSON parses strictly. Parsers disagree on a duplicate key (encoding/json
 // takes the last one, and takes keys that differ only in case for one), on
 // invalid UTF-8, and on data after the value, so a body with any of them
 // has no reading every upstream shares.
-func (b *peekedBody) json() (any, error) {
-	data, err := b.all()
-	if err != nil {
-		return nil, err
-	}
+func parseStrictJSON(data []byte) (any, error) {
 	// Valid also bounds the nesting, so the walk below cannot run deep.
 	if !utf8.Valid(data) || !json.Valid(data) {
 		return nil, errors.New("body is not valid JSON")

@@ -18,15 +18,10 @@ type gitUpdate struct {
 	Delete bool   `cel:"delete"`
 }
 
-// gitUpdates reads the command list at the start of a receive-pack body:
-// pkt-lines up to the first flush packet. The pack data after it is not
-// read, so it streams upstream unbuffered. Git has no protocol v2 for push,
-// so this is the only format.
-func (b *peekedBody) gitUpdates() ([]gitUpdate, error) {
-	body, _, err := b.decoded()
-	if err != nil {
-		return nil, err
-	}
+// parseGitUpdates reads the command list at the start of a receive-pack
+// body: pkt-lines up to the first flush packet. It reads nothing after it.
+// Git has no protocol v2 for push, so this is the only format.
+func parseGitUpdates(body io.Reader) ([]gitUpdate, error) {
 	updates := []gitUpdate{}
 	for {
 		line, flush, err := readPktLine(body)

@@ -72,7 +72,7 @@ func gzipped(t *testing.T, data string) string {
 }
 
 func TestConditionEnvironment(t *testing.T) {
-	gzip := http.Header{"Content-Encoding": {"gzip"}}
+	gzipEncoded := http.Header{"Content-Encoding": {"gzip"}}
 	for _, tc := range []struct {
 		name, when string
 		request    testRequest
@@ -81,6 +81,9 @@ func TestConditionEnvironment(t *testing.T) {
 		{"method, host, and port", `request.method == "POST" && request.host == "origin.test" && request.port == 443`,
 			testRequest{method: "POST"}, holds},
 		{"method is as sent", `request.method == "POST"`, testRequest{method: "post"}, doesNot},
+
+		{"lower case", `request.path.lowerAscii() == "/admin/x" && request.method.lowerAscii() == "post"`, testRequest{method: "POST", target: "/Admin/X"}, holds},
+		{"lower case leaves other letters", `request.path.lowerAscii() == "/\u00c4\u212a"`, testRequest{target: "/%C3%84%E2%84%AA"}, holds},
 
 		{"parameter", `request.params["ref"] == "main"`, testRequest{target: "/?ref=main"}, holds},
 		{"parameter is decoded", `request.params["a b"] == "c/d"`, testRequest{target: "/?a%20b=c%2Fd"}, holds},
@@ -138,13 +141,13 @@ func TestConditionEnvironment(t *testing.T) {
 		{"JSON over the cap", `request.json.pad.size() > 0`, testRequest{method: "POST", body: `{"pad": "` + strings.Repeat("a", maxConditionBody-10) + `"}`}, evalFailed},
 		{"JSON nested deep", `request.json.size() >= 0`, testRequest{method: "POST", body: strings.Repeat("[", 30_000) + strings.Repeat("]", 30_000)}, evalFailed},
 		{"JSON nested past the cap", `request.json.size() >= 0`, testRequest{method: "POST", body: strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000)}, evalFailed},
-		{"gzip JSON", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`)}, holds},
+		{"gzip JSON", `request.json.count == 1`, testRequest{method: "POST", header: gzipEncoded, body: gzipped(t, `{"count": 1}`)}, holds},
 		{"gzip JSON that inflates past the cap", `request.json.pad.size() > 0`,
-			testRequest{method: "POST", header: gzip, body: gzipped(t, `{"pad": "`+strings.Repeat("a", maxConditionBody)+`"}`)}, evalFailed},
-		{"data after the gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`) + "x"}, evalFailed},
-		{"second gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`) + gzipped(t, " ")}, evalFailed},
-		{"truncated gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`)[:12]}, evalFailed},
-		{"body that is not gzip", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: `{"count": 1}`}, evalFailed},
+			testRequest{method: "POST", header: gzipEncoded, body: gzipped(t, `{"pad": "`+strings.Repeat("a", maxConditionBody)+`"}`)}, evalFailed},
+		{"data after the gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzipEncoded, body: gzipped(t, `{"count": 1}`) + "x"}, evalFailed},
+		{"second gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzipEncoded, body: gzipped(t, `{"count": 1}`) + gzipped(t, " ")}, evalFailed},
+		{"truncated gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzipEncoded, body: gzipped(t, `{"count": 1}`)[:12]}, evalFailed},
+		{"body that is not gzip", `request.json.count == 1`, testRequest{method: "POST", header: gzipEncoded, body: `{"count": 1}`}, evalFailed},
 		{"another encoding", `request.json.count == 1`, testRequest{method: "POST", header: http.Header{"Content-Encoding": {"br"}}, body: `{"count": 1}`}, evalFailed},
 		{"two encodings", `request.json.count == 1`, testRequest{method: "POST", header: http.Header{"Content-Encoding": {"gzip", "gzip"}}, body: gzipped(t, gzipped(t, `{"count": 1}`))}, evalFailed},
 
@@ -278,7 +281,8 @@ func TestConditionsThatFailToLoad(t *testing.T) {
 		`request.params`, `request.params["a"] == 1`, `request.headers.host`, `request.port == "443"`,
 		`request.git.updates.all(u, u.missing)`, `request.git.updates.all(u, u.delete == "yes")`,
 		`request.graphql == true`, `request.graphql.mutation`, `request.git`, `request`, `request.body == ""`,
-		`request.path.matches("[")`, `request.json.force`, `request.path.lowerAscii() == "/"`,
+		`request.path.matches("[")`, `request.json.force`, // Of CEL's strings extension only lowerAscii is there.
+		`request.path.upperAscii() == "/"`, `request.path.trim() == "/"`, `request.port.lowerAscii() == "443"`,
 	} {
 		t.Run(when, func(t *testing.T) {
 			_, err := compileCondition(when)

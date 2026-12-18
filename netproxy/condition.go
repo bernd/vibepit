@@ -31,21 +31,56 @@ const (
 // and parsed when a condition reaches for it, and a value that cannot be
 // read is an error only for the conditions that read it.
 var conditionEnv = sync.OnceValues(func() (*cel.Env, error) {
-	strings := cel.MapType(cel.StringType, cel.StringType)
+	valuesByName := cel.MapType(cel.StringType, cel.StringType)
 	return cel.NewEnv(
 		ext.NativeTypes(reflect.TypeFor[gitUpdate](), ext.ParseStructTags(true)),
-		cel.Variable("request.method", cel.StringType),
-		cel.Variable("request.host", cel.StringType),
-		cel.Variable("request.port", cel.IntType),
-		cel.Variable("request.path", cel.StringType),
-		cel.Variable("request.params", strings),
-		cel.Variable("request.headers", strings),
-		cel.Variable("request.json", cel.DynType),
-		cel.Variable("request.graphql.queryOnly", cel.BoolType),
-		cel.Variable("request.git.push", cel.BoolType),
-		cel.Variable("request.git.updates", cel.ListType(cel.ObjectType("netproxy.gitUpdate"))),
+		cel.Variable(varMethod, cel.StringType),
+		cel.Variable(varHost, cel.StringType),
+		cel.Variable(varPort, cel.IntType),
+		cel.Variable(varPath, cel.StringType),
+		cel.Variable(varParams, valuesByName),
+		cel.Variable(varHeaders, valuesByName),
+		cel.Variable(varJSON, cel.DynType),
+		cel.Variable(varQueryOnly, cel.BoolType),
+		cel.Variable(varPush, cel.BoolType),
+		cel.Variable(varUpdates, cel.ListType(cel.ObjectType("netproxy.gitUpdate"))),
+		// The one function beyond the standard library, with the name and
+		// meaning it has in CEL's strings extension. Without it a
+		// condition has no way to compare a path without regard to case,
+		// which a deny has to do.
+		cel.Function("lowerAscii", cel.MemberOverload("string_lower_ascii",
+			[]*cel.Type{cel.StringType}, cel.StringType,
+			cel.UnaryBinding(func(value ref.Val) ref.Val {
+				return types.String(lowerASCII(string(value.(types.String))))
+			}))),
 	)
 })
+
+// The names a condition reads a request by.
+const (
+	varMethod    = "request.method"
+	varHost      = "request.host"
+	varPort      = "request.port"
+	varPath      = "request.path"
+	varParams    = "request.params"
+	varHeaders   = "request.headers"
+	varJSON      = "request.json"
+	varQueryOnly = "request.graphql.queryOnly"
+	varPush      = "request.git.push"
+	varUpdates   = "request.git.updates"
+)
+
+// lowerASCII leaves every character outside A-Z as it is. A server that
+// ignores case in a path does so for these letters; what it does with
+// others is not something a rule can count on.
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
+}
 
 type condition struct {
 	program cel.Program
@@ -78,7 +113,7 @@ func compileCondition(source string) (*condition, error) {
 	c := &condition{program: program}
 	for _, reference := range ast.NativeRep().ReferenceMap() {
 		// Whether a request is a push depends on its path.
-		if reference.Name == "request.path" || strings.HasPrefix(reference.Name, "request.git.") {
+		if reference.Name == varPath || reference.Name == varPush || reference.Name == varUpdates {
 			c.readsPath = true
 		}
 	}
@@ -107,7 +142,13 @@ func newConditionInput(a authority, r *http.Request) *conditionInput {
 	})
 	in.params = sync.OnceValue(func() any { return conditionParams(r.URL.RawQuery) })
 	in.headers = sync.OnceValue(func() any { return conditionHeaders(r.Header) })
-	in.json = sync.OnceValue(func() any { return orError(body().json()) })
+	in.json = sync.OnceValue(func() any {
+		data, err := body().all()
+		if err != nil {
+			return types.WrapErr(err)
+		}
+		return orError(parseStrictJSON(data))
+	})
 	in.queryOnly = sync.OnceValue(func() any {
 		// Some servers take the document from the URL when it has one,
 		// whatever the body says.
@@ -120,7 +161,15 @@ func newConditionInput(a authority, r *http.Request) *conditionInput {
 		}
 		return orError(graphqlQueryOnly(value))
 	})
-	in.updates = sync.OnceValue(func() any { return orError(body().gitUpdates()) })
+	in.updates = sync.OnceValue(func() any {
+		// Only the command list is read, so the pack after it streams
+		// upstream unbuffered.
+		commands, _, err := body().decoded()
+		if err != nil {
+			return types.WrapErr(err)
+		}
+		return orError(parseGitUpdates(commands))
+	})
 	return in
 }
 
@@ -166,16 +215,16 @@ func (c *condition) holds(in *conditionInput, path string) (bool, error) {
 		updates = func() any { return types.WrapErr(errNotAPush) }
 	}
 	value, _, err := c.program.Eval(map[string]any{
-		"request.method":            in.request.Method,
-		"request.host":              in.authority.host,
-		"request.port":              port,
-		"request.path":              path,
-		"request.params":            in.params,
-		"request.headers":           in.headers,
-		"request.json":              in.json,
-		"request.graphql.queryOnly": in.queryOnly,
-		"request.git.push":          push,
-		"request.git.updates":       updates,
+		varMethod:    in.request.Method,
+		varHost:      in.authority.host,
+		varPort:      port,
+		varPath:      path,
+		varParams:    in.params,
+		varHeaders:   in.headers,
+		varJSON:      in.json,
+		varQueryOnly: in.queryOnly,
+		varPush:      push,
+		varUpdates:   updates,
 	})
 	if err != nil {
 		return false, err
@@ -223,27 +272,32 @@ var unreadableHeaders = map[string]bool{
 }
 
 func conditionHeaders(header http.Header) any {
-	unreadable := make(map[string]bool)
+	m := &headerMap{hopByHop: make(map[string]bool)}
 	for _, value := range header["Connection"] {
 		for name := range strings.SplitSeq(value, ",") {
-			unreadable[strings.ToLower(strings.TrimSpace(name))] = true
+			m.hopByHop[strings.ToLower(strings.TrimSpace(name))] = true
 		}
 	}
 	values := make(map[string][]string, len(header))
 	for name, list := range header {
 		name = strings.ToLower(name)
-		if !unreadableHeaders[name] && !unreadable[name] {
+		if !m.unreadable(name) {
 			values[name] = append(values[name], list...)
 		}
 	}
-	mapper := types.DefaultTypeAdapter.NativeToValue(conditionValues(values)).(traits.Mapper)
-	return &headerMap{Mapper: mapper, unreadable: unreadable}
+	m.Mapper = types.DefaultTypeAdapter.NativeToValue(conditionValues(values)).(traits.Mapper)
+	return m
 }
 
 // headerMap looks names up without regard to case.
 type headerMap struct {
 	traits.Mapper
-	unreadable map[string]bool // Named in this request's Connection header.
+	hopByHop map[string]bool // Named in this request's Connection header.
+}
+
+// unreadable takes a name in lower case.
+func (m *headerMap) unreadable(name string) bool {
+	return unreadableHeaders[name] || m.hopByHop[name]
 }
 
 func (m *headerMap) name(key ref.Val) (ref.Val, *types.Err) {
@@ -252,7 +306,7 @@ func (m *headerMap) name(key ref.Val) (ref.Val, *types.Err) {
 		return key, nil
 	}
 	name := strings.ToLower(string(s))
-	if unreadableHeaders[name] || m.unreadable[name] {
+	if m.unreadable(name) {
 		return nil, types.NewErr("header %q is not sent upstream as the client sent it", name).(*types.Err)
 	}
 	return types.String(name), nil

@@ -194,7 +194,7 @@ func TestBodyConditionsThroughTheProxy(t *testing.T) {
 		{methods: []string{"PUT"}, paths: []string{"/upload"}},
 		{deny: true, paths: []string{"/items"}, when: `has(request.json.blocked) && request.json.blocked == true`},
 	}
-	gzip := http.Header{"Content-Encoding": {"gzip"}}
+	gzipEncoded := http.Header{"Content-Encoding": {"gzip"}}
 	eachRequestForm(t, rules, func(t *testing.T, form requestForm) {
 		for _, tc := range []struct {
 			name, method, path string
@@ -204,17 +204,17 @@ func TestBodyConditionsThroughTheProxy(t *testing.T) {
 		}{
 			{"JSON the allow matches", "POST", "/items", nil, `{"count": 1}`, http.StatusNoContent},
 			{"JSON the allow matches, at the cap", "POST", "/items", nil, `{"count": 1, "pad": "` + strings.Repeat("a", maxConditionBody-24) + `"}`, http.StatusNoContent},
-			{"gzip JSON", "POST", "/items", gzip, gzipped(t, `{"count": 1}`), http.StatusNoContent},
+			{"gzip JSON", "POST", "/items", gzipEncoded, gzipped(t, `{"count": 1}`), http.StatusNoContent},
 			{"JSON the allow does not match", "POST", "/items", nil, `{"count": 2}`, http.StatusForbidden},
 			{"JSON the deny matches", "POST", "/items", nil, `{"count": 1, "blocked": true}`, http.StatusForbidden},
 			{"JSON with a duplicate key", "POST", "/items", nil, `{"count": 2, "count": 1}`, http.StatusForbidden},
 			{"JSON over the cap", "POST", "/items", nil, `{"count": 1, "pad": "` + strings.Repeat("a", 4*maxConditionBody) + `"}`, http.StatusForbidden},
-			{"gzip JSON that inflates past the cap", "POST", "/items", gzip, gzipped(t, `{"count": 1, "pad": "`+strings.Repeat("a", 4*maxConditionBody)+`"}`), http.StatusForbidden},
+			{"gzip JSON that inflates past the cap", "POST", "/items", gzipEncoded, gzipped(t, `{"count": 1, "pad": "`+strings.Repeat("a", 4*maxConditionBody)+`"}`), http.StatusForbidden},
 			{"no body", "POST", "/items", nil, ``, http.StatusForbidden},
 			{"GraphQL query", "POST", "/graphql", nil, `{"query": "{ viewer { login } }"}`, http.StatusNoContent},
 			{"GraphQL mutation", "POST", "/graphql", nil, `{"query": "mutation { addStar(input: {}) { clientMutationId } }"}`, http.StatusForbidden},
 			{"push to a branch", "POST", receivePack, nil, strings.TrimSuffix(push, "PACK\x00\x00\x00\x02") + pack, http.StatusNoContent},
-			{"gzip push to a branch", "POST", receivePack, gzip, gzipped(t, push), http.StatusNoContent},
+			{"gzip push to a branch", "POST", receivePack, gzipEncoded, gzipped(t, push), http.StatusNoContent},
 			{"push that deletes a branch", "POST", receivePack, nil, pushBody(idA+" "+idB+" refs/heads/main", idA+" "+zeroID+" refs/heads/old") + pack, http.StatusForbidden},
 			{"push of a tag", "POST", receivePack, nil, pushBody(zeroID + " " + idB + " refs/tags/v1"), http.StatusForbidden},
 			{"malformed push", "POST", receivePack, nil, "00zz" + pack, http.StatusForbidden},

@@ -188,7 +188,7 @@ func FuzzGitUpdates(f *testing.F) {
 	f.Add(pktLine("shallow "+idA+"\n") + pushBody(zeroID+" "+idB+" refs/tags/v1"))
 	f.Add("0000")
 	f.Fuzz(func(t *testing.T, body string) {
-		updates, err := newPeekedBody(io.NopCloser(strings.NewReader(body)), nil).gitUpdates()
+		updates, err := parseGitUpdates(strings.NewReader(body))
 		if err != nil {
 			return
 		}
