@@ -50,11 +50,9 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   bodiless responses on kept-alive connections, trailers, SSE streaming,
   connection close, cancellation, hop-by-hop headers, malformed targets,
   certificates, and timeouts. The suite also runs under the race detector.
-- [ ] Envoy's security advisories are sorted into those that apply to a
-  forward proxy built on the standard library and those that don't, with the
-  reason, in a section of this checklist, and every one that applies has a
-  test: request smuggling, header and path normalization, `CONNECT`
-  handling, HTTP/2 resets and floods. The section is not written yet.
+- [ ] Every item in "Edge cases from Envoy's advisories" (below) has a test:
+  paths, headers and conditions, request targets and framing, names and
+  addresses, what the proxy adds and records, bodies, and resource limits.
 - [x] A coalesced HTTP/2 request for another host gets a 421.
   - `TestInspectedConnectionServesOnlyItsAuthority`.
 - [ ] Event stream: a client that applies the snapshot and then every change
@@ -391,6 +389,269 @@ goproxy's fixes over the years are the checklist for what the new code owns. Eac
   one-connection servers set read-header and idle timeouts so an idle
   inspected connection doesn't hold resources forever.
   - `TestInspectedConnectionTimeouts`.
+
+## Edge cases from Envoy's advisories
+
+Envoy's security advisories are a second checklist: mistakes a widely used proxy made between reading a request and deciding about it. The list is every CVE that NVD records for Envoy (127 on 2026-12-18) plus the advisories named in Envoy's changelogs up to 1.40.2. Each item names the advisories, what went wrong, and how the new proxy handles it, and needs a test. Advisories that don't apply are listed at the end with the reason. When Envoy publishes a new advisory, it goes into one of the two lists.
+
+Most of these are denial of service in Envoy. Here the client is the sandbox, and a proxy that stops fails closed, so an item about resources is in scope only where the proxy would otherwise hold memory or a connection without bound.
+
+### Paths
+
+- [ ] **Dot segments and encoded separators** (CVE-2019-9901
+  GHSA-xcx5-93pw-jw2w; CVE-2021-29492 GHSA-4987-27fx-x6cf): Envoy matched
+  `/public/../admin` and `/public%2F..%2Fadmin` as written while the backend
+  resolved them. A path with a `.` or `..` segment, `//`, or a NUL is blocked
+  under both interpretations of `%2F` and `%5C`, never rewritten.
+  - Partly: `TestAuthorizationUsesUpstreamPath` and the path cases in `policy_test.go` cover `..`, `..%2F`, `..%5C`, `//`, and `%00`. Missing: the same cases through HTTP/2 `:path` and through a plain `http://` proxy request.
+- [ ] **Path parameters** (CVE-2026-73551 GHSA-2w8w-rfw7-8gg4; CVE-2026-73511
+  GHSA-m745-gh6x-349x; CVE-2026-73553 GHSA-77x5-xqjg-hprq): servlet
+  containers strip `;name=value` from every segment before they resolve the
+  path, so `/public/..;x=1/admin` is `/admin` to them and `/admin;x` gets past
+  a deny on `/admin`. Not decided, and today both requests pass the dot-segment
+  check. Proposed: a segment that is `.` or `..` before its first `;` is
+  blocked like a bare one, and the path with the parameters stripped from
+  every segment is a third interpretation, so an allow must match it too and a
+  deny matches on any. Test `/..;/`, `/.;x/`, `/admin;x`, `/a;x/b`, and
+  `%3B`, which stays a literal.
+- [ ] **A `#` in the request target** (CVE-2021-32779 GHSA-r222-74fw-jqr9):
+  Envoy kept `#fragment` as part of the path, so `/admin#x` missed a rule
+  on `/admin` while the backend dropped the fragment. `net/http` keeps the
+  `#` in the path too and `ReverseProxy` sends it as `%23`, so the upstream
+  sees the path the policy saw. Test that `/admin#x` reaches the upstream as
+  `/admin%23x` or not at all, over HTTP/1.1 and HTTP/2.
+- [ ] **Pattern characters in a request path** (CVE-2025-46821
+  GHSA-c7cm-838g-6g67): a path containing `*` matched no URI template in
+  Envoy, so it skipped the rule. A `*`, `{`, or `}` in a request path, literal
+  or encoded, is an ordinary character: a deny on `/admin/**` matches
+  `/admin/*` and `/admin/%2A`.
+
+### Headers and conditions
+
+- [ ] **Bytes a matcher and a server read differently** (CVE-2019-9900
+  GHSA-x74r-f4mw-c32h, NUL in a header value; CVE-2019-18802
+  GHSA-356m-vhw2-wcm4, whitespace after `Host`; CVE-2026-73552
+  GHSA-23xh-2qxr-3xv8, a non-UTF-8 byte that made a regex not match;
+  CVE-2024-23324 GHSA-gq3v-vvhj-96j6, a header that made the authorization
+  call itself invalid): `net/http` rejects NUL and trims whitespace. A
+  header value that is not valid UTF-8 is an evaluation error in a condition
+  that reads it, so an allow does not match and a deny does. Test each byte
+  in `Host`, `:authority`, and a header a condition reads.
+- [ ] **Repeated headers** (CVE-2020-25017 GHSA-2v25-cjjq-5f4w, only the first
+  value matched; CVE-2021-32777 GHSA-6g4j-5vrw-2m8h, only the last value
+  sent to the authorizer; CVE-2026-26308 GHSA-ghc4-35x6-crw5, values joined
+  before matching): this is the `when` ambiguity item above. Test a header
+  sent twice, and once with a comma-joined value, against an allow and a
+  deny.
+- [ ] **A failed check is a block** (CVE-2023-27488 GHSA-9g5w-hqr3-w2ph,
+  `failure_mode_allow`): Envoy let a request through when the authorizer
+  could not be asked. Nothing here has such a mode: an evaluation error, a
+  body over the cap, or a parse error fails an allow and matches a deny.
+  - Partly: `TestConditionOverCostLimitFailsClosed`. Missing: body cap and parse errors, which are the "Body cap and `when` error behavior" item above.
+- [ ] **Pattern cost** (CVE-2019-15225, memory from a long URI against a regex;
+  CVE-2024-23323 GHSA-x278-4w4x-r7ch, a regex compiled per request): path
+  patterns become Go regular expressions, which run in linear time, compiled
+  once when the policy loads; conditions have a cost limit. Test a URI at
+  the header limit against a rule with many `*`, and benchmark that a request
+  compiles nothing.
+
+### Request targets and framing
+
+- [ ] **Scheme case** (CVE-2023-35944 GHSA-pvgm-7jpg-pw5g): Envoy accepted
+  `htTp` in some places and compared case-sensitively in others. `net/url`
+  lowercases the scheme before the handler compares it. Test `HTTP://` and
+  `hTTps://` in a proxy request, and `:scheme: HTTPS` inside an inspected
+  connection.
+- [ ] **Requests without a path** (CVE-2021-43824 GHSA-vj5m-rch8-5r2p;
+  CVE-2026-73547 GHSA-87ph-jqwm-pg6r; GHSA-47vj-9r25-wv5j;
+  GHSA-8vc2-jrm4-835w): four Envoy filters crashed on a `CONNECT`, which has
+  no `:path`. A `CONNECT` inside an inspected connection, an `OPTIONS *`, and
+  an HTTP/2 extended `CONNECT` are blocked before any rule is evaluated. Test
+  that each gets its block code, the proxy keeps serving, and no rule ran.
+- [ ] **Missing or oversized host** (CVE-2019-18838 GHSA-f2rv-4w6x-rwhc, a
+  crash on a request without `Host`; CVE-2024-32475 GHSA-3mh5-6q8v-25wj, a
+  crash setting a server name longer than 255 bytes): the authority parser
+  rejects a name over 253 bytes or a label over 63 before anything dials.
+  Test an HTTP/1.0 request without `Host`, an empty `Host`, and a 300-byte
+  host in `CONNECT`, in `Host`, and in `:authority`.
+- [ ] **Malformed request lines** (CVE-2023-27491 GHSA-5jmv-cw9p-f9rp): Envoy
+  passed request lines a strict server rejects. `net/http` rejects them
+  before the handler. Test an HTTP/2 request whose `:method` contains a
+  space and an HTTP/1.1 request line with extra fields: neither reaches the
+  upstream.
+- [ ] **A body the headers announce but the stream never carries**
+  (CVE-2026-48743 GHSA-8phg-2h2q-jgxf, found in HTTP/3): Envoy turned a
+  finished headers-only request with a nonzero `Content-Length` into an
+  HTTP/1.1 upstream request still owed a body, and the next request on that
+  connection paid it. The same translation exists from HTTP/2. Test an
+  HTTP/2 request that ends its stream on `HEADERS` with `Content-Length: 5`
+  against an HTTP/1.1 upstream: the upstream receives nothing.
+- [ ] **Upgrades the upstream did not accept** (CVE-2024-23326
+  GHSA-vcf8-7238-v74c, a 200 with an `Upgrade` header treated as a switch;
+  CVE-2026-73548 GHSA-3vhp-c83q-jqc2, bytes sent with the upgrade request
+  written upstream unframed before the answer): `ReverseProxy` switches to
+  copying bytes only on a 101. Test an upgrade answered with 200 and with
+  403 while the client has already sent bytes after its request: those
+  bytes are never written upstream raw; they are read as the next request
+  and decided by policy, or the connection is closed.
+- [ ] **Client bytes before the `CONNECT` reply** (CVE-2025-64763
+  GHSA-rj35-4m94-77jh): Envoy forwarded early tunnel data before it had a
+  2xx to return. The tunnel is dialed before the 200 is written and nothing
+  is relayed until then. Test a `CONNECT` with a ClientHello in the same
+  write to a target whose dial is blocked: the client gets the block and
+  the bytes go nowhere.
+  - Partly: `TestPrefetchedTunnelHello` covers the dial that succeeds.
+- [ ] **Informational responses** (CVE-2024-53271 GHSA-rmm5-h2wv-mg4f): Envoy
+  mishandled 1xx responses other than 101. Test that a `103 Early Hints`
+  followed by a 200 reaches an HTTP/1.1 and an HTTP/2 client in that order.
+
+### Names and addresses
+
+- [ ] **A handshake the server-name check cannot read** (CVE-2020-8660
+  GHSA-c4g8-7grc-5wvx): Envoy's TLS inspector did not recognise a
+  TLS 1.3-only ClientHello, so the connection was matched without a server
+  name. The check here blocks what it cannot read.
+  - `TestTunnelTLSInteroperability`, `TestTunnelChecksHelloAfterRetry`, `TestClientHelloRequiresOneDNSName` cover TLS 1.3, a retry, and a missing name. Tick once a hello that offers only TLS 1.3 in `supported_versions` is one of the wire cases.
+- [ ] **One connection, several names** (CVE-2020-11767): a connection opened
+  for one name carried requests for another name the certificate also
+  covered. An inspected connection serves only its authority, and each
+  authority has its own upstream transport, so no upstream connection is
+  reused for another name.
+  - Partly: `TestInspectedConnectionServesOnlyItsAuthority` for the client side. Missing: two authorities on one upstream address and certificate use two upstream connections.
+- [ ] **Upstream certificate names** (CVE-2020-15104 GHSA-w5f5-6qhq-hhrg, a
+  wildcard matching nested subdomains; CVE-2022-21656 GHSA-c9g7-xwcv-pjx2,
+  an email or URI name accepted as a DNS name; CVE-2022-21657
+  GHSA-837m-wjrv-vm5g, extended key usage not checked; CVE-2026-47778
+  GHSA-f8x4-rw5x-f3r7 and CVE-2025-66220 GHSA-rwjg-c3h2-f57p, a NUL inside
+  a name): `crypto/x509` gets all five right, and the proxy sets no
+  verification callback. Test that an inspected request fails against an
+  upstream whose certificate is `*.example.test` for `a.b.example.test`,
+  names the host only as a URI, or allows only client authentication.
+- [ ] **Scoped IPv6 literals** (CVE-2026-26310 GHSA-3cw6-2j68-868p;
+  CVE-2026-73549 GHSA-jp5f-qr64-c9vw): Envoy crashed turning
+  `fe80::1%eth0` back into an address. `netip` parses a zone, and a zoned
+  address is in no prefix, so a CIDR rule would not see it. Test
+  `CONNECT [fe80::1%25eth0]:443` and `[::ffff:10.0.0.1%25x]:443`: an invalid
+  target, no dial.
+- [ ] **Longest DNS name** (CVE-2026-48497 GHSA-j6g2-wf95-q66q): Envoy's DNS
+  filter ended the process on a 255-octet query name. With milestone 3, test
+  that the DNS server answers or refuses a query at the maximum name length
+  and one with a 63-byte label, and keeps serving.
+
+### What the proxy adds and what it records
+
+- [ ] **Headers only the proxy may set** (CVE-2023-27487 GHSA-5375-pq35-hf2g,
+  a client sent `x-envoy-original-path`; CVE-2024-45806
+  GHSA-ffhv-fvxq-r6mf, internal headers trusted from any private address):
+  the only header the proxy owns is the one a grant fills. With milestone 4,
+  test that a client's own value for that header never reaches the upstream
+  next to or instead of the credential, including a second header of the
+  same name and a differently cased one over HTTP/1.1.
+- [ ] **Values written into headers** (CVE-2023-27493 GHSA-w5w5-487h-qv8q):
+  Envoy built header values from request properties without checking them,
+  which put a line break into the upstream request. A credential is the one
+  value the proxy writes. With milestone 4, test that a secret containing
+  CR, LF, or NUL is refused when it is delivered, not at the first request.
+- [ ] **Client-chosen text in records** (CVE-2024-45808 GHSA-p222-xhp9-39rc, a
+  server name written into the access log unchecked; CVE-2026-73546
+  GHSA-pv9h-4fxf-7vrg, names rendered into the admin page unescaped): a
+  block carries the server name from the ClientHello, the host, and the
+  path, all chosen by the sandbox, and the monitor draws them in a terminal.
+  With milestone 2, test that a name or path with an escape sequence, a
+  line break, or invalid UTF-8 appears in a flow record and on `/events`
+  escaped, and that the server name in a block is at most 253 bytes.
+
+### Bodies
+
+- [ ] **Decoded size** (CVE-2022-29225 GHSA-75hv-2jjj-89hh and CVE-2026-48044
+  GHSA-m3p9-47wh-88wg, a small compressed body inflating without limit;
+  CVE-2024-32976 GHSA-7wp5-c2vq-4f8m, a decoder looping on trailing input):
+  the body cap counts decoded bytes and is checked while decoding. Test a
+  gzip-encoded push command list and a gzip-encoded JSON body that inflate
+  past the cap, and one with bytes after the end of the stream: each is a
+  parse error, with memory bounded by the cap.
+- [ ] **Hostile JSON** (CVE-2026-48042 GHSA-f24p-rxw2-g6pv, a stack overflow
+  on deep nesting; CVE-2024-34363 GHSA-g979-ph9j-5gg4, a crash on truncated
+  UTF-8): test a body nested 100,000 deep and one with invalid UTF-8 in a
+  key and in a value a condition reads: an evaluation error, no panic.
+- [ ] **Nothing follows a block** (CVE-2021-32781 GHSA-5vhv-gp9v-42qv;
+  CVE-2021-43825 GHSA-h69p-g6xg-mhhh; CVE-2023-27492 GHSA-wpc2-2jp6-ppg2;
+  CVE-2024-34364 GHSA-xcj3-h7vf-fw26): Envoy kept processing a request after
+  it had answered it because a buffer overflowed, and buffered some bodies
+  without a limit. Test that a request blocked for a body over the cap sends
+  zero bytes upstream, that the client's remaining body is not read into
+  memory, and that a body no rule reads is streamed, not buffered.
+
+### Resource limits
+
+- [ ] **HTTP/2 floods** (CVE-2023-44487 GHSA-qppj-fm5r-hxr3, rapid reset;
+  CVE-2024-27919 GHSA-gghf-vfxp-799r and CVE-2024-30255
+  GHSA-j654-3ccm-vfmm, `CONTINUATION` frames; CVE-2021-32778
+  GHSA-3xh3-33v5-chcc, reset cost; CVE-2020-12603 GHSA-pc38-4q6c-85p6,
+  one-byte `DATA` frames; CVE-2026-47774 GHSA-22m2-hvr2-xqc8 and
+  CVE-2026-73550 GHSA-qgf6-qvhw-4hvh, header bytes that were not counted):
+  the standard library's HTTP/2 server has its own fixes for these, and the
+  inspected server sets no limits of its own yet. Set the header limit and
+  the concurrent stream limit explicitly. Test that a header block over the
+  limit, split across `CONTINUATION` frames, and 10,000 streams opened and
+  reset each end the connection with bounded memory, and that other
+  connections keep working.
+- [ ] **A client that does not read** (CVE-2020-12604 GHSA-8hf8-8gvw-ggvx): an
+  HTTP/2 client that asks for a large response and never opens its window
+  kept the response buffered in Envoy. Test that such a stream holds at most
+  the flow-control window in the proxy, and that the upstream request ends
+  when the client goes away.
+- [ ] **HTTP/1 header and chunk sizes** (CVE-2020-12605 GHSA-fjxc-jj43-f777,
+  long URLs and header names; CVE-2019-15226, quadratic header size check;
+  CVE-2020-8659 GHSA-jwcm-4pwp-c2qv, one-byte chunks; CVE-2020-8661
+  GHSA-36cq-ww7h-p4j7, responses queued for pipelined requests): the outer
+  and the inner server both get an explicit header limit. Test a request line
+  and a header over the limit (431, closed), a body in one-byte chunks, and
+  1,000 pipelined requests that are each blocked.
+- [ ] **Connections** (CVE-2020-8663 GHSA-v8q7-fq78-4997, no limit on accepted
+  connections; CVE-2019-18836 GHSA-3xvf-4396-cj46, an idle connection
+  spinning a worker): the "Timeouts" item above covers an idle inspected
+  connection. Test that an idle connection that sent nothing, and one that
+  stopped after `CONNECT`, are closed at the deadline, and decide whether
+  the listener needs a connection limit.
+  - Partly: `TestInspectedConnectionTimeouts`, `TestTunnelHandshakeDeadlines`.
+
+### Advisories that do not apply
+
+- **Memory safety with no rule behind it.** Crashes and overflows in Envoy's
+  C++ codecs and stream lifecycle that have no counterpart in Go:
+  CVE-2019-18801, CVE-2020-25018, CVE-2021-28683, CVE-2021-29258,
+  CVE-2021-32780, CVE-2021-43826, CVE-2023-35945, CVE-2024-39305,
+  CVE-2024-45807, CVE-2024-45810, CVE-2024-53270, CVE-2025-62409,
+  CVE-2026-26309, CVE-2026-26311, CVE-2026-47220, CVE-2026-73513. The race
+  detector and `FuzzTunnelHello` are the checks for this class here.
+- **Filters the proxy has no counterpart for.** OAuth2 (CVE-2022-29226,
+  CVE-2022-29228, CVE-2023-27496, CVE-2023-35941, CVE-2025-55162,
+  CVE-2026-47775, CVE-2026-48090), JWT (CVE-2021-21378, CVE-2024-45809,
+  CVE-2025-64527), external authorization and processing (CVE-2025-30157,
+  CVE-2026-47205, CVE-2026-47207, CVE-2026-50572), Lua (CVE-2025-62504),
+  CORS (CVE-2023-35943), rate limiting (CVE-2026-26330), and gRPC
+  (CVE-2021-28682, CVE-2022-29224, CVE-2023-35942, CVE-2026-47204).
+- **Routing features.** Internal redirects, hedged retries, and direct
+  responses (CVE-2022-21655, CVE-2022-29227, CVE-2024-23322,
+  CVE-2026-47221). The proxy follows no redirect and retries nothing.
+- **Dynamic configuration.** Secrets and clusters replaced over xDS
+  (CVE-2020-8664, CVE-2022-21654, CVE-2022-23606). The policy is replaced as
+  a whole, and "Policy changes and open connections" above covers that.
+- **HTTP/3 and QUIC.** CVE-2024-32974, CVE-2024-32975, CVE-2024-34362,
+  CVE-2026-48521, CVE-2026-73512, GHSA-p7c7-7c47-pwch. The proxy speaks
+  neither; a client that wants HTTP/3 falls back.
+- **PROXY protocol, UDP, and stats.** CVE-2020-35470, CVE-2020-35471,
+  CVE-2024-23325, CVE-2024-23327, CVE-2026-47692, CVE-2026-48706.
+- **Address selection and the DNS cache.** CVE-2024-53269, CVE-2025-54588.
+  The proxy resolves once per dial, IPv4 only, and caches nothing.
+- **Dependencies.** nghttp2 (CVE-2020-11080, CVE-2026-27135), BoringSSL
+  (CVE-2023-0286, CVE-2026-35189), Brotli (CVE-2026-111497), and the c-ares,
+  curl, gRPC, Kafka, LuaJIT, and Wasmtime updates in Envoy's changelogs.
+  None of them is a dependency of this module.
+- **Reissued for Pomerium.** CVE-2021-39162, CVE-2021-39204, and
+  CVE-2021-39206 repeat CVE-2021-32780, CVE-2021-32778, and CVE-2021-32777
+  with CVE-2021-32779.
 
 ## Behaviour carried over from `proxy/`
 

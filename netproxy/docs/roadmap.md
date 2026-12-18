@@ -22,7 +22,7 @@ At the cutover, write the user docs under `docs/content/` from what is left of t
 3. **DNS and `host-port`.** The DNS server, the static name table, host rewrites. Checklist items: resolver, `host-port`, dial blocks, and the suites ported from `proxy/`.
 4. **Secrets and request scanners.** Service definitions, placeholders, injection, the placeholder scanner, redaction. Checklist items: active secrets, placeholder scope, injection, public registries, placeholder templates, overlap warnings, restart without values.
 5. **Audit mode and telemetry.** Checklist items: audit exclusions, failed client handshakes, telemetry.
-6. **Edge cases from other proxies.** Every item of "Edge cases from goproxy's history" has a test, under the race detector. So does every Envoy security advisory that applies to a forward proxy built on the standard library: request smuggling, header and path normalization, `CONNECT` handling, HTTP/2 resets and floods. The advisories are first sorted into those that apply and those that don't, with the reason, in a section of the checklist.
+6. **Edge cases from other proxies.** Every item of "Edge cases from goproxy's history" has a test, under the race detector. So does every Envoy security advisory that applies to a forward proxy built on the standard library: request smuggling, header and path normalization, `CONNECT` handling, HTTP/2 resets and floods. The checklist's "Edge cases from Envoy's advisories" sorts them into those that apply and those that don't, with the reason.
 
 ## vibepit
 
