@@ -95,8 +95,8 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   binding origin is an evaluation error in a condition, also when the
   client sent none.
 - [x] `when` case: a condition compares as written; a pattern with `(?i)`
-  ignores case, for any letter, and its cost counts towards the limit. No
-  function beyond the CEL standard library is there.
+  ignores case, and its cost counts towards the limit. No function beyond
+  the CEL standard library is there.
   - `TestAuthorizationUsesUpstreamPath`, `TestConditionEnvironment`, `TestConditionsThatFailToLoad`, `TestPatternMatchCountsTowardsTheCostLimit`.
 - [x] Methods: an allow matches the methods it lists exactly and a deny
   without regard to case; a rule with methods makes its host inspected; a
@@ -210,7 +210,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   documents, mutations after comments or fragments, and batched arrays. A
   body with a duplicate `query` key, without a `query`, or with a document
   that doesn't parse is an evaluation error, so an allow on it never matches.
-  - `TestGraphQLQueryOnly`, `TestGraphQLDocumentInTheURL`, `TestBodyConditionsThroughTheProxy`. A `query` parameter in the URL, in any case or as `query[]`, is an evaluation error too.
+  - `TestGraphQLQueryOnly`, `TestBodyConditionsThroughTheProxy`. A request with any query string is an evaluation error too (`TestGraphQLRequestWithAQueryString`).
 - [ ] Secrets never appear in flow records, events, snapshots, API responses, or
   errors.
 - [ ] Injection only within the service's host and path binding; placeholder
@@ -244,7 +244,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   misleading `Content-Type` is still parsed. A pack larger than the cap
   streams upstream without being buffered. Referencing `request.git.updates`
   on a non-push request is an evaluation error.
-  - `TestGitPushConditions`, `TestGitRefNames`, `TestGitPushPackIsNotBuffered`, `TestBodyConditionsThroughTheProxy`, `FuzzGitUpdates`. The push rule is tested as the expression the `github-write` preset will carry; the preset itself is vibepit's. A request that only some upstreams take for a push makes `request.git.push` an evaluation error: `POST` or the service name in another case, a letter with a third case included, or more after the service name.
+  - `TestGitPushConditions`, `TestGitRefNames`, `TestGitPushPackIsNotBuffered`, `TestBodyConditionsThroughTheProxy`, `FuzzGitUpdates`. The push rule is tested as the expression the `github-write` preset will carry; the preset itself is vibepit's. A request that only some upstreams take for a push makes `request.git.push` an evaluation error: `POST` in another case, or a last path segment that begins with the service name once ASCII case is ignored and a character outside ASCII stands for any letter.
 - [ ] HTTP/2 and WebSocket requests through an inspected connection.
   - Partly: HTTP/2 (`TestRequestAuthorization`). Missing: WebSocket.
 - [x] `netproxy` imports no vibepit packages (its own `go.mod` enforces it).
@@ -431,7 +431,7 @@ Most of these are denial of service in Envoy. Here the client is the sandbox, an
   GHSA-xcx5-93pw-jw2w; CVE-2021-29492 GHSA-4987-27fx-x6cf): Envoy matched
   `/public/../admin` and `/public%2F..%2Fadmin` as written while the backend
   resolved them. A path with a `.` or `..` segment, `//`, or a NUL is blocked
-  under both interpretations of `%2F` and `%5C`, never rewritten.
+  under both readings of `%2F` and `%5C`, never rewritten.
   - `TestAuthorizationUsesUpstreamPath`, `TestUncheckablePathHasItsOwnCode`, and through every request form in `TestRequestAuthorization`.
 - [x] **Path parameters** (CVE-2026-73551 GHSA-2w8w-rfw7-8gg4; CVE-2026-73511
   GHSA-m745-gh6x-349x; CVE-2026-73553 GHSA-77x5-xqjg-hprq): servlet

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/vektah/gqlparser/v2/ast"
@@ -178,6 +179,9 @@ func readJSON(b *peekedBody) (any, error) {
 	return parseStrictJSON(data)
 }
 
+// Numbers are doubles, as in most parsers, so a condition compares a body's
+// 1 with 1 and gets true.
+//
 // Parsers disagree on a duplicate key (encoding/json takes the last one,
 // and takes keys that differ only in case for one), on invalid UTF-8, and
 // on data after the value, so a body with any of them has no reading every
@@ -188,6 +192,20 @@ func parseStrictJSON(data []byte) (any, error) {
 		return nil, errors.New("body is not valid JSON")
 	}
 	return strictJSONValue(json.NewDecoder(bytes.NewReader(data)))
+}
+
+// foldCase maps a string to the one spelling shared by every string that
+// differs from it only in case. It is the folding of strings.EqualFold and
+// of the keys encoding/json matches, so two keys that decoder takes for one
+// have equal folds.
+func foldCase(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+			least = min(least, folded)
+		}
+		return least
+	}, s)
 }
 
 func strictJSONValue(dec *json.Decoder) (any, error) {

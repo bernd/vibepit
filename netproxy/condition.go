@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 
 	"cel.dev/cel-go/cel"
@@ -61,21 +60,6 @@ const (
 	varPush      = "request.git.push"
 	varUpdates   = "request.git.updates"
 )
-
-// foldCase maps a string to the one spelling shared by every string that
-// differs from it only in case. It is the folding of strings.EqualFold, of
-// a regular expression's (?i), and of the keys encoding/json matches, so
-// what one of them takes for equal has equal folds. Use it wherever the
-// proxy has to assume an upstream ignores case.
-func foldCase(s string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
-			least = min(least, folded)
-		}
-		return least
-	}, s)
-}
 
 type condition struct {
 	program cel.Program
@@ -135,13 +119,16 @@ func newConditionInput(a authority, r *http.Request) *conditionInput {
 		r.Body = b
 		return b
 	})
-	query := sync.OnceValues(func() (url.Values, error) { return url.ParseQuery(r.URL.RawQuery) })
-	in.params = sync.OnceValue(func() any { return conditionParams(query()) })
+	in.params = sync.OnceValue(func() any { return conditionParams(r.URL.RawQuery) })
 	in.headers = sync.OnceValue(func() any { return conditionHeaders(r.Header) })
 	in.json = sync.OnceValue(func() any { return orError(readJSON(body())) })
 	in.queryOnly = sync.OnceValue(func() any {
-		if params, err := query(); err != nil || mayCarryGraphQL(params) {
-			return types.NewErr("the URL may carry a GraphQL document")
+		// Some servers take the document from the URL when it has one,
+		// whatever the body says, and which parameters they read there
+		// is not known. A request with a query string is therefore
+		// never known to be a query.
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			return types.NewErr("the URL has a query string, which may carry a GraphQL document")
 		}
 		value := in.json()
 		if err, failed := value.(*types.Err); failed {
@@ -151,20 +138,6 @@ func newConditionInput(a authority, r *http.Request) *conditionInput {
 	})
 	in.updates = sync.OnceValue(func() any { return orError(readGitUpdates(body())) })
 	return in
-}
-
-// Some servers take the document from the URL when it has one, whatever
-// the body says. Which spellings of the parameter a server accepts is not
-// known, so any that a lenient one might read counts.
-func mayCarryGraphQL(params url.Values) bool {
-	query := foldCase("query")
-	for name := range params {
-		name = foldCase(name)
-		if name == query || strings.HasPrefix(name, query+"[") {
-			return true
-		}
-	}
-	return false
 }
 
 func orError[T any](value T, err error) any {
@@ -181,27 +154,48 @@ var errMayBeAPush = errors.New("whether the request is a git push depends on how
 // receivePack is the service a push is sent to, as the last path segment.
 const receivePack = "git-receive-pack"
 
-type pushReading uint8
+type pushAnswer uint8
 
 const (
-	notAPush pushReading = iota
-	// mayBeAPush is a request that names the service in a way only some
-	// upstreams take for a push: in another case, or with more after it.
+	notAPush pushAnswer = iota
+	// mayBeAPush is a request whose last path segment an upstream might
+	// read as the service name though it is not spelled as it.
 	mayBeAPush
 	isAPush
 )
 
-// readPush says whether a request is a git push under one reading of its
+// askPush says whether a request is a git push under one reading of its
 // path. A git server takes a POST to the receive-pack path for a push
 // whatever else the request says, so nothing else decides it here.
-func readPush(method, path string) pushReading {
+func askPush(method, path string) pushAnswer {
+	segment := path[strings.LastIndexByte(path, '/')+1:]
 	switch {
-	case method == http.MethodPost && strings.HasSuffix(path, "/"+receivePack):
+	case method == http.MethodPost && segment == receivePack:
 		return isAPush
-	case foldCase(method) == foldCase(http.MethodPost) && strings.Contains(foldCase(path), foldCase(receivePack)):
+	case strings.EqualFold(method, http.MethodPost) && resemblesReceivePack(segment):
 		return mayBeAPush
 	}
 	return notAPush
+}
+
+// resemblesReceivePack reports whether a segment begins with the service
+// name once the case of ASCII letters is ignored and any other character
+// outside ASCII is taken for whichever letter stands in its place. How an
+// upstream folds such a character, and what it trims after the name, is not
+// something to list case by case: a dotted capital I lowers to "i" in one
+// runtime and stays itself in another.
+func resemblesReceivePack(segment string) bool {
+	matched := 0
+	for _, r := range segment {
+		if matched == len(receivePack) {
+			break
+		}
+		if r < utf8.RuneSelf && !strings.EqualFold(string(r), receivePack[matched:matched+1]) {
+			return false
+		}
+		matched++
+	}
+	return matched == len(receivePack)
 }
 
 // holds evaluates a condition under one reading of the path. An error that
@@ -217,7 +211,7 @@ func (c *condition) holds(in *conditionInput, path string) (bool, error) {
 	// reads them lets the request pass only if the updates do.
 	var push any
 	updates := in.updates
-	switch readPush(in.request.Method, path) {
+	switch askPush(in.request.Method, path) {
 	case isAPush:
 		push = true
 	case mayBeAPush:
@@ -264,7 +258,8 @@ func conditionValues(values map[string][]string) map[string]ref.Val {
 
 // A query string that does not parse cleanly has no reading every upstream
 // shares, so none of its parameters can be read.
-func conditionParams(values url.Values, err error) any {
+func conditionParams(rawQuery string) any {
+	values, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		return types.NewErr("query string does not parse cleanly: %v", err)
 	}

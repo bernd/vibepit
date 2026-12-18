@@ -114,6 +114,22 @@ func TestGitPushConditions(t *testing.T) {
 			testRequest{method: "POST", target: receivePack + ".", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
 		{"branch update to a path with a trailing space", `!request.git.push || ` + branchesOnly,
 			testRequest{method: "POST", target: receivePack + "%20", body: pushBody(idA + " " + idB + " refs/heads/main")}, holds},
+		// One runtime lowers a dotted capital I to "i" and another leaves
+		// it, so no table of spellings is right for every upstream.
+		{"deletion to a path with a dotted capital I", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: "/acme/api.git/g%C4%B0t-receive-pack", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion to a path with a dotless i", `request.git.push && request.git.updates.exists(u, u.delete)`,
+			testRequest{method: "POST", target: "/acme/api.git/g%C4%B1t-rece%C4%B1ve-pack", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"any character outside ASCII in place of a letter", `request.git.push`,
+			testRequest{method: "POST", target: "/acme/api.git/git-rece%E2%82%ACve-pack", body: "0000"}, evalFailed},
+		{"segment that begins with the service name", `request.git.push`,
+			testRequest{method: "POST", target: "/acme/git-receive-pack-tools", body: "0000"}, evalFailed},
+		// Only the last segment can name the service.
+		{"repository named after the service", `request.git.push`,
+			testRequest{method: "POST", target: "/acme/git-receive-pack-tools.git/issues"}, doesNot},
+		{"service name inside a segment", `request.git.push`, testRequest{method: "POST", target: "/acme/xgit-receive-pack"}, doesNot},
+		{"another letter in place of one", `request.git.push`, testRequest{method: "POST", target: "/acme/api.git/git-receive-pick"}, doesNot},
+		{"shorter segment", `request.git.push`, testRequest{method: "POST", target: "/acme/api.git/git-receive-pac"}, doesNot},
 		{"another method in any case is not a push", `request.git.push`, testRequest{method: "put", target: receivePack}, doesNot},
 
 		{"gzip", branchesOnly, testRequest{method: "POST", target: receivePack, header: http.Header{"Content-Encoding": {"gzip"}}, body: gzipped(t, pushBody(idA+" "+idB+" refs/heads/main"))}, holds},

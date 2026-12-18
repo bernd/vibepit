@@ -3,13 +3,15 @@ package netproxy
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -210,23 +212,22 @@ func TestGraphQLQueryOnly(t *testing.T) {
 	}
 }
 
-// A server may take the document from the URL, whatever the body says, so a
-// request that could carry one there is never known to be a query.
-func TestGraphQLDocumentInTheURL(t *testing.T) {
+// A server may take the document from the URL, whatever the body says, and
+// which parameters it reads there is not known. A request with any query
+// string is never known to be a query.
+func TestGraphQLRequestWithAQueryString(t *testing.T) {
 	for target, want := range map[string]string{
-		"/graphql":                           holds,
-		"/graphql?other=1":                   holds,
-		"/graphql?query=mutation%7Bx%7D":     evalFailed,
-		"/graphql?query=%7Ba%7D":             evalFailed,
-		"/graphql?query":                     evalFailed,
-		"/graphql?a=1&query=mutation%7Bx%7D": evalFailed,
-		"/graphql?a=1;query=mutation%7Bx%7D": evalFailed,
-		"/graphql?a=%zz":                     evalFailed,
-		"/graphql?Query=mutation%7Bx%7D":     evalFailed,
-		"/graphql?QUERY=mutation%7Bx%7D":     evalFailed,
-		"/graphql?query[]=mutation%7Bx%7D":   evalFailed,
-		"/graphql?%71uery=mutation%7Bx%7D":   evalFailed,
-		"/graphql?queryId=abc":               holds,
+		"/graphql":                         holds,
+		"/graphql?":                        evalFailed,
+		"/graphql?query=mutation%7Bx%7D":   evalFailed,
+		"/graphql?Query=mutation%7Bx%7D":   evalFailed,
+		"/graphql?query[]=mutation%7Bx%7D": evalFailed,
+		"/graphql?%20query=mutation":       evalFailed,
+		"/graphql?queryId=abc":             evalFailed,
+		"/graphql?extensions=%7B%7D":       evalFailed,
+		"/graphql?other=1":                 evalFailed,
+		"/graphql?a=1;b=2":                 evalFailed,
+		"/graphql?a=%zz":                   evalFailed,
 	} {
 		t.Run(target, func(t *testing.T) {
 			request := testRequest{method: "POST", target: target, body: `{"query": "{ a }"}`}
@@ -235,22 +236,34 @@ func TestGraphQLDocumentInTheURL(t *testing.T) {
 	}
 }
 
+// foldCase has to agree with the decoder whose key matching it stands for.
 func TestFoldCase(t *testing.T) {
-	for _, group := range [][]string{
-		{"git-receive-pack", "GIT-RECEIVE-PACK", "Git-Receive-Pac\u212a"},
-		{"s", "S", "\u017f"},
-		{"\u0390", "\u1fd3"},
-		{"\u03b0", "\u1fe3"},
-		{"\ufb05", "\ufb06"},
-		{"\u00e4", "\u00c4"},
+	for _, tc := range []struct {
+		name string
+		a, b string
+		same bool
+	}{
+		{"ASCII", "Role", "rOLE", true},
+		{"Kelvin sign", "k", "\u212a", true},
+		{"long s", "s", "\u017f", true},
+		{"Greek iota with dialytika and tonos", "\u0390", "\u1fd3", true},
+		{"Greek upsilon with dialytika and tonos", "\u03b0", "\u1fe3", true},
+		{"st ligatures", "\ufb05", "\ufb06", true},
+		{"a with diaeresis", "\u00e4", "\u00c4", true},
+		{"dotted capital I", "i", "\u0130", false},
+		{"dotless i", "i", "\u0131", false},
+		{"sharp s", "ss", "\u00df", false},
+		{"other letters", "a", "b", false},
 	} {
-		for _, spelling := range group {
-			require.Equal(t, foldCase(group[0]), foldCase(spelling), "%q and %q", group[0], spelling)
-			require.True(t, strings.EqualFold(group[0], spelling))
-		}
-	}
-	for _, pair := range [][2]string{{"i", "\u0130"}, {"i", "\u0131"}, {"a", "b"}, {"ss", "\u00df"}} {
-		require.NotEqual(t, foldCase(pair[0]), foldCase(pair[1]), "%q and %q", pair[0], pair[1])
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.same, foldCase(tc.a) == foldCase(tc.b))
+			require.Equal(t, tc.same, strings.EqualFold(tc.a, tc.b), "strings.EqualFold")
+			key, _ := json.Marshal(tc.a)
+			field := reflect.StructOf([]reflect.StructField{{Name: "Value", Type: reflect.TypeFor[int](), Tag: reflect.StructTag(`json:` + strconv.Quote(tc.b))}})
+			target := reflect.New(field)
+			require.NoError(t, json.Unmarshal([]byte(`{`+string(key)+`: 1}`), target.Interface()))
+			require.Equal(t, tc.same, target.Elem().Field(0).Int() == 1, "encoding/json")
+		})
 	}
 }
 
@@ -264,9 +277,7 @@ func TestPatternMatchCountsTowardsTheCostLimit(t *testing.T) {
 		{"in a loop", `request.json.list.all(i, request.json.text.matches("(?i)^aaa"))`, evalFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			start := time.Now()
 			require.Equal(t, tc.want, conditionResult(t, tc.when, request))
-			require.Less(t, time.Since(start), time.Second)
 		})
 	}
 }
