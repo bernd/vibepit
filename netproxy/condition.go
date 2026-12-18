@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"cel.dev/cel-go/cel"
-	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
@@ -46,15 +45,6 @@ var conditionEnv = sync.OnceValues(func() (*cel.Env, error) {
 		cel.Variable(varQueryOnly, cel.BoolType),
 		cel.Variable(varPush, cel.BoolType),
 		cel.Variable(varUpdates, cel.ListType(cel.ObjectType("netproxy.gitUpdate"))),
-		// The one function beyond the standard library, with the name and
-		// meaning it has in CEL's strings extension. Without it a
-		// condition has no way to compare a path without regard to case,
-		// which a deny has to do.
-		cel.Function("lowerAscii", cel.MemberOverload(lowerASCIIOverload,
-			[]*cel.Type{cel.StringType}, cel.StringType,
-			cel.UnaryBinding(func(value ref.Val) ref.Val {
-				return types.String(lowerASCII(string(value.(types.String))))
-			}))),
 	)
 })
 
@@ -72,20 +62,6 @@ const (
 	varUpdates   = "request.git.updates"
 )
 
-const lowerASCIIOverload = "string_lower_ascii"
-
-// A function CEL does not know costs one unit a call whatever it is given,
-// so a condition could lower a whole body in a loop without reaching the
-// limit. Charge by length, as the standard library does for its own string
-// functions.
-func lowerASCIICost(args []ref.Val, _ ref.Val) *uint64 {
-	units := uint64(1)
-	if s, ok := args[0].(types.String); ok {
-		units += uint64(len(s)) / 10
-	}
-	return &units
-}
-
 // foldCase maps a string to the one spelling shared by every string that
 // differs from it only in case. It is the folding of strings.EqualFold, of
 // a regular expression's (?i), and of the keys encoding/json matches, so
@@ -98,20 +74,6 @@ func foldCase(s string) string {
 			least = min(least, folded)
 		}
 		return least
-	}, s)
-}
-
-// lowerASCII is what conditions get as lowerAscii, and it is narrower than
-// foldCase on purpose: the name it shares with CEL's extension promises
-// that. It leaves every character outside A-Z as it is. A server that
-// ignores case in a path does so for these letters; what it does with
-// others is not something a rule can count on.
-func lowerASCII(s string) string {
-	return strings.Map(func(r rune) rune {
-		if 'A' <= r && r <= 'Z' {
-			return r + 'a' - 'A'
-		}
-		return r
 	}, s)
 }
 
@@ -139,8 +101,7 @@ func compileCondition(source string) (*condition, error) {
 	}
 	// Optimizing compiles a constant pattern once, here, so a bad one fails
 	// the load and no request pays for compiling it.
-	program, err := env.Program(ast, cel.CostLimit(conditionCostLimit), cel.EvalOptions(cel.OptOptimize),
-		cel.CostTrackerOptions(cost.OverloadTracker(lowerASCIIOverload, lowerASCIICost)))
+	program, err := env.Program(ast, cel.CostLimit(conditionCostLimit), cel.EvalOptions(cel.OptOptimize))
 	if err != nil {
 		return nil, err
 	}

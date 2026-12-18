@@ -49,10 +49,11 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 		{"when sees path without parameters", "/admin;x", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, false},
 		{"encoded semicolon is a literal", "/admin%3Bx", []rule{{}, {deny: true, paths: []string{"/admin"}}}, true},
 		// A condition compares as written. A deny by path belongs in a
-		// path pattern, or lowers the path first.
+		// path pattern, or in a pattern that ignores case.
 		{"condition compares the path as written", "/ADMIN", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, true},
-		{"condition on the path in lower case", "/ADMIN", []rule{{}, {deny: true, when: `request.path.lowerAscii() == "/admin"`}}, false},
-		{"condition on a decoded path in lower case", "/%41dmin%2FX", []rule{{}, {deny: true, when: `request.path.lowerAscii().startsWith("/admin/")`}}, false},
+		{"condition with a pattern that ignores case", "/ADMIN", []rule{{}, {deny: true, when: `request.path.matches("(?i)^/admin$")`}}, false},
+		{"condition with a pattern on a decoded path", "/%41dmin%2FX", []rule{{}, {deny: true, when: `request.path.matches("(?i)^/admin/")`}}, false},
+		{"condition with a pattern, other path", "/administrator", []rule{{}, {deny: true, when: `request.path.matches("(?i)^/admin(/|$)")`}}, true},
 		{"deny pattern ignores case", "/ADMIN", []rule{{}, {deny: true, paths: []string{"/admin"}}}, false},
 		{"deny sees a star as a character", "/admin/*", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},
 		{"deny sees an encoded star", "/admin/%2A", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},

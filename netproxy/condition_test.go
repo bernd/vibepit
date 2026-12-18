@@ -83,8 +83,9 @@ func TestConditionEnvironment(t *testing.T) {
 			testRequest{method: "POST"}, holds},
 		{"method is as sent", `request.method == "POST"`, testRequest{method: "post"}, doesNot},
 
-		{"lower case", `request.path.lowerAscii() == "/admin/x" && request.method.lowerAscii() == "post"`, testRequest{method: "POST", target: "/Admin/X"}, holds},
-		{"lower case leaves other letters", `request.path.lowerAscii() == "/\u00c4\u212a"`, testRequest{target: "/%C3%84%E2%84%AA"}, holds},
+		{"pattern that ignores case", `request.path.matches("(?i)^/admin/x$") && request.method.matches("(?i)^post$")`, testRequest{method: "post", target: "/Admin/X"}, holds},
+		{"pattern that ignores case, other path", `request.path.matches("(?i)^/admin/x$")`, testRequest{target: "/Admin/Y"}, doesNot},
+		{"pattern that ignores the case of any letter", `request.path.matches("(?i)^/\u00e4k$")`, testRequest{target: "/%C3%84%E2%84%AA"}, holds},
 
 		{"parameter", `request.params["ref"] == "main"`, testRequest{target: "/?ref=main"}, holds},
 		{"parameter is decoded", `request.params["a b"] == "c/d"`, testRequest{target: "/?a%20b=c%2Fd"}, holds},
@@ -253,14 +254,14 @@ func TestFoldCase(t *testing.T) {
 	}
 }
 
-// A function CEL does not know would cost one unit a call. Lowering a large
-// string in a loop then ran for seconds before the limit stopped it.
-func TestLowerASCIICountsTowardsTheCostLimit(t *testing.T) {
+// Matching a pattern is charged by the length of the string, so a condition
+// that matches a large body in a loop reaches the cost limit at once.
+func TestPatternMatchCountsTowardsTheCostLimit(t *testing.T) {
 	body := `{"list": [` + strings.TrimSuffix(strings.Repeat("0,", 3000), ",") + `], "text": "` + strings.Repeat("A", 50_000) + `"}`
 	request := testRequest{method: "POST", body: body}
 	for _, tc := range []struct{ name, when, want string }{
-		{"once", `request.json.text.lowerAscii().startsWith("aaa")`, holds},
-		{"in a loop", `request.json.list.all(i, request.json.text.lowerAscii().startsWith("aaa"))`, evalFailed},
+		{"once", `request.json.text.matches("(?i)^aaa")`, holds},
+		{"in a loop", `request.json.list.all(i, request.json.text.matches("(?i)^aaa"))`, evalFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
@@ -330,8 +331,10 @@ func TestConditionsThatFailToLoad(t *testing.T) {
 		`request.git.updates.all(u, u.missing)`, `request.git.updates.all(u, u.delete == "yes")`,
 		`request.graphql == true`, `request.graphql.mutation`, `request.git`, `request`, `request.body == ""`,
 		`request.path.matches("[")`, `request.json.force`,
-		// Of CEL's strings extension only lowerAscii is there.
-		`request.path.upperAscii() == "/"`, `request.path.trim() == "/"`, `request.port.lowerAscii() == "443"`,
+		// CEL's extensions are not there. Each function exposed is kept
+		// forever, and a pattern with (?i) already ignores case.
+		`request.path.lowerAscii() == "/"`, `request.path.upperAscii() == "/"`, `request.path.trim() == "/"`,
+		`request.path.split("/").size() > 0`, `math.greatest(1, 2) == 2`, `request.path.matches("(?i")`,
 	} {
 		t.Run(when, func(t *testing.T) {
 			_, err := compileCondition(when)

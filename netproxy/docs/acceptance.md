@@ -94,10 +94,10 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [ ] `when` credential headers: a service's credential header on an active
   binding origin is an evaluation error in a condition, also when the
   client sent none.
-- [x] `when` case: a condition compares as written, and `lowerAscii` is the
-  only function beyond the CEL standard library. Its cost counts towards
-  the limit by the length of the string.
-  - `TestAuthorizationUsesUpstreamPath`, `TestConditionEnvironment`, `TestConditionsThatFailToLoad`, `TestLowerASCIICountsTowardsTheCostLimit`.
+- [x] `when` case: a condition compares as written; a pattern with `(?i)`
+  ignores case, for any letter, and its cost counts towards the limit. No
+  function beyond the CEL standard library is there.
+  - `TestAuthorizationUsesUpstreamPath`, `TestConditionEnvironment`, `TestConditionsThatFailToLoad`, `TestPatternMatchCountsTowardsTheCostLimit`.
 - [x] Methods: an allow matches the methods it lists exactly and a deny
   without regard to case; a rule with methods makes its host inspected; a
   host restricted by method alone has its paths forwarded unread.
