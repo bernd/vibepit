@@ -109,6 +109,11 @@ func newConditionInput(a authority, r *http.Request) *conditionInput {
 	in.headers = sync.OnceValue(func() any { return conditionHeaders(r.Header) })
 	in.json = sync.OnceValue(func() any { return orError(body().json()) })
 	in.queryOnly = sync.OnceValue(func() any {
+		// Some servers take the document from the URL when it has one,
+		// whatever the body says.
+		if params, err := url.ParseQuery(r.URL.RawQuery); err != nil || params.Has("query") {
+			return types.NewErr("the URL may carry a GraphQL document")
+		}
 		value := in.json()
 		if err, failed := value.(*types.Err); failed {
 			return err
@@ -128,6 +133,25 @@ func orError[T any](value T, err error) any {
 
 var errNotAPush = errors.New("request is not a git push")
 
+const receivePackSuffix = "/git-receive-pack"
+
+// isPush says whether a request is a git push under one reading of its
+// path. A git server takes a POST to this path for a push whatever else the
+// request says, so nothing else decides it here. Where only the case of the
+// method or the path differs, an upstream that folds case takes the request
+// for a push and one that does not takes it for something else: the answer
+// is then an error, and the updates are still read from the body.
+func isPush(method, path string) (push any, mayBePush bool) {
+	if method == http.MethodPost && strings.HasSuffix(path, receivePackSuffix) {
+		return true, true
+	}
+	if strings.EqualFold(method, http.MethodPost) && len(path) >= len(receivePackSuffix) &&
+		strings.EqualFold(path[len(path)-len(receivePackSuffix):], receivePackSuffix) {
+		return types.NewErr("request is a git push only if the upstream ignores case"), true
+	}
+	return false, false
+}
+
 // holds evaluates a condition under one reading of the path. An error that
 // reaches the result is reported as one: the caller decides what it means
 // for an allow and for a deny.
@@ -136,11 +160,9 @@ func (c *condition) holds(in *conditionInput, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// A git server takes a POST to this path for a push whatever else the
-	// request says, so nothing else decides it here.
-	push := in.request.Method == http.MethodPost && strings.HasSuffix(path, "/git-receive-pack")
+	push, mayBePush := isPush(in.request.Method, path)
 	updates := in.updates
-	if !push {
+	if !mayBePush {
 		updates = func() any { return types.WrapErr(errNotAPush) }
 	}
 	value, _, err := c.program.Eval(map[string]any{

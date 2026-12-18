@@ -127,6 +127,8 @@ func TestConditionEnvironment(t *testing.T) {
 		{"present JSON key", `has(request.json.role) && request.json.role == "admin"`, testRequest{method: "POST", body: `{"role": "admin"}`}, holds},
 		{"duplicate JSON key", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "admin", "role": "user"}`}, evalFailed},
 		{"duplicate JSON key the condition does not read", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "user", "a": [{"b": 1, "b": 1}]}`}, evalFailed},
+		{"JSON keys that differ in case", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "user", "Role": "admin"}`}, evalFailed},
+		{"JSON keys that differ in a third case", `request.json.k == 1`, testRequest{method: "POST", body: "{\"k\": 1, \"\u212a\": 2}"}, evalFailed},
 		{"JSON that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\": \"\xff\"}"}, evalFailed},
 		{"JSON key that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\xff\": 1}"}, evalFailed},
 		{"data after the JSON value", `has(request.json.role)`, testRequest{method: "POST", body: `{} {}`}, evalFailed},
@@ -197,6 +199,26 @@ func TestGraphQLQueryOnly(t *testing.T) {
 	}
 }
 
+// A server may take the document from the URL, whatever the body says, so a
+// request that could carry one there is never known to be a query.
+func TestGraphQLDocumentInTheURL(t *testing.T) {
+	for target, want := range map[string]string{
+		"/graphql":                           holds,
+		"/graphql?other=1":                   holds,
+		"/graphql?query=mutation%7Bx%7D":     evalFailed,
+		"/graphql?query=%7Ba%7D":             evalFailed,
+		"/graphql?query":                     evalFailed,
+		"/graphql?a=1&query=mutation%7Bx%7D": evalFailed,
+		"/graphql?a=1;query=mutation%7Bx%7D": evalFailed,
+		"/graphql?a=%zz":                     evalFailed,
+	} {
+		t.Run(target, func(t *testing.T) {
+			request := testRequest{method: "POST", target: target, body: `{"query": "{ a }"}`}
+			require.Equal(t, want, conditionResult(t, `request.graphql.queryOnly`, request))
+		})
+	}
+}
+
 // A condition reads the start of a body that is then forwarded whole.
 func TestConditionLeavesBodyToForward(t *testing.T) {
 	for _, tc := range []struct {
@@ -232,19 +254,23 @@ func (r *countingReader) Read(p []byte) (int, error) {
 
 // A body over the cap is not read into memory to find that out.
 func TestConditionReadsNoMoreBodyThanItNeeds(t *testing.T) {
-	p, origin := testPolicy(t, rule{when: `request.json.count == 1`})
-	body := &countingReader{reader: strings.NewReader(strings.Repeat(" ", 10*maxConditionBody))}
-	r := httptest.NewRequest("POST", "/", body)
-	require.Equal(t, blockedBy(requestNotAllowlisted), p.request(origin, r))
-	require.Equal(t, maxConditionBody+1, body.read)
-
-	// A body no condition reads is not touched: it streams from the client
-	// to the upstream.
-	p, origin = testPolicy(t, rule{methods: []string{"POST"}, when: `request.path == "/"`})
-	body = &countingReader{reader: strings.NewReader(strings.Repeat(" ", 10*maxConditionBody))}
-	r = httptest.NewRequest("POST", "/", body)
-	require.Equal(t, allowed, p.request(origin, r).outcome)
-	require.Zero(t, body.read)
+	for _, tc := range []struct {
+		name     string
+		rule     rule
+		want     decision
+		wantRead int
+	}{
+		{"body over the cap", rule{when: `request.json.count == 1`}, blockedBy(requestNotAllowlisted), maxConditionBody + 1},
+		// It streams from the client to the upstream untouched.
+		{"body no condition reads", rule{methods: []string{"POST"}, when: `request.path == "/"`}, decision{outcome: allowed}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, origin := testPolicy(t, tc.rule)
+			body := &countingReader{reader: strings.NewReader(strings.Repeat(" ", 10*maxConditionBody))}
+			require.Equal(t, tc.want, verdict(p.request(origin, httptest.NewRequest("POST", "/", body))))
+			require.Equal(t, tc.wantRead, body.read)
+		})
+	}
 }
 
 func TestConditionsThatFailToLoad(t *testing.T) {
@@ -254,7 +280,9 @@ func TestConditionsThatFailToLoad(t *testing.T) {
 		`request.graphql == true`, `request.graphql.mutation`, `request.git`, `request`, `request.body == ""`,
 		`request.path.matches("[")`, `request.json.force`, `request.path.lowerAscii() == "/"`,
 	} {
-		_, err := compileCondition(when)
-		require.Error(t, err, when)
+		t.Run(when, func(t *testing.T) {
+			_, err := compileCondition(when)
+			require.Error(t, err)
+		})
 	}
 }

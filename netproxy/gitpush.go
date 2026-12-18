@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -46,7 +45,7 @@ func (b *peekedBody) gitUpdates() ([]gitUpdate, error) {
 		if id, shallow := strings.CutPrefix(text, "shallow "); shallow && len(updates) == 0 && isObjectID(id) {
 			continue
 		}
-		update, err := parseGitCommand(text)
+		update, err := parseRefUpdate(text)
 		if err != nil {
 			return nil, err
 		}
@@ -84,17 +83,19 @@ func pktLineError(err error) error {
 	return err
 }
 
-func parseGitCommand(text string) (gitUpdate, error) {
+// parseRefUpdate reads one line of the command list: the old object, the
+// new object, and the ref.
+func parseRefUpdate(text string) (gitUpdate, error) {
 	parts := strings.SplitN(text, " ", 3)
 	if len(parts) != 3 {
-		return gitUpdate{}, fmt.Errorf("malformed push command")
+		return gitUpdate{}, errors.New("malformed ref update")
 	}
 	oldID, newID, ref := parts[0], parts[1], parts[2]
 	if !isObjectID(oldID) || !isObjectID(newID) || len(oldID) != len(newID) {
-		return gitUpdate{}, errors.New("malformed object ID in push command")
+		return gitUpdate{}, errors.New("malformed object ID in ref update")
 	}
 	if !isRefName(ref) {
-		return gitUpdate{}, errors.New("invalid ref name in push command")
+		return gitUpdate{}, errors.New("invalid ref name in ref update")
 	}
 	return gitUpdate{
 		Ref: ref, Old: oldID, New: newID,

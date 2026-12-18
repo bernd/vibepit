@@ -81,6 +81,24 @@ func TestGitPushConditions(t *testing.T) {
 		// allow fails and the deny matches.
 		{"push under one reading of the path", `request.git.push`, testRequest{method: "POST", target: "/acme/api.git%2Fgit-receive-pack", body: "0000"}, evalFailed},
 
+		// An upstream that ignores case takes these for pushes, so a rule
+		// that tests for a push must not read them as anything else.
+		{"lower-case method", `request.git.push`, testRequest{method: "post", target: receivePack, body: "0000"}, evalFailed},
+		{"upper-case path", `request.git.push`, testRequest{method: "POST", target: "/acme/api.git/GIT-RECEIVE-PACK", body: "0000"}, evalFailed},
+		{"deletion with a lower-case method behind the push test", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "post", target: receivePack, body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion with a lower-case method behind the push test, reversed", branchesOnly + ` || !request.git.push`,
+			testRequest{method: "post", target: receivePack, body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion to an upper-case path behind the push test", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: "/acme/api.git/Git-Receive-Pack", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"branch update with a lower-case method behind the push test", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "post", target: receivePack, body: pushBody(idA + " " + idB + " refs/heads/main")}, holds},
+		{"protected branch with a lower-case method", `request.git.push && request.git.updates.exists(u, u.ref == "refs/heads/main")`,
+			testRequest{method: "post", target: receivePack, body: pushBody(idA + " " + idB + " refs/heads/main")}, evalFailed},
+		{"other branch with a lower-case method", `request.git.push && request.git.updates.exists(u, u.ref == "refs/heads/main")`,
+			testRequest{method: "post", target: receivePack, body: pushBody(idA + " " + idB + " refs/heads/dev")}, doesNot},
+		{"another method in any case is not a push", `request.git.push`, testRequest{method: "put", target: receivePack}, doesNot},
+
 		{"gzip", branchesOnly, testRequest{method: "POST", target: receivePack, header: http.Header{"Content-Encoding": {"gzip"}}, body: gzipped(t, pushBody(idA+" "+idB+" refs/heads/main"))}, holds},
 		{"gzip deletion", branchesOnly, testRequest{method: "POST", target: receivePack, header: http.Header{"Content-Encoding": {"GZIP"}}, body: gzipped(t, pushBody(idA+" "+zeroID+" refs/heads/main"))}, doesNot},
 		{"gzip command list that inflates past the cap", branchesOnly,

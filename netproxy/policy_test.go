@@ -48,6 +48,10 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 		{"parameters under recursive allow", "/files/a;v=1/b", []rule{{paths: []string{"/files/**"}}}, true},
 		{"when sees path without parameters", "/admin;x", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, false},
 		{"encoded semicolon is a literal", "/admin%3Bx", []rule{{}, {deny: true, paths: []string{"/admin"}}}, true},
+		// Nothing can make a comparison in a condition ignore case, so a
+		// deny by path belongs in a path pattern.
+		{"condition compares the path as written", "/ADMIN", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, true},
+		{"deny pattern ignores case", "/ADMIN", []rule{{}, {deny: true, paths: []string{"/admin"}}}, false},
 		{"deny sees a star as a character", "/admin/*", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},
 		{"deny sees an encoded star", "/admin/%2A", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},
 		{"deny sees encoded braces", "/admin/%7Bid%7D", []rule{{}, {deny: true, paths: []string{"/admin/*"}}}, false},
@@ -376,21 +380,29 @@ func TestDenyWinsOverEveryAllow(t *testing.T) {
 		{origin: "cli", when: `request.method == "POST"`},
 		{origin: "runtime", methods: []string{"POST"}, paths: []string{"/repos/**"}, when: `request.json.ok == true`},
 	}
-	for _, deny := range []rule{
-		{deny: true, methods: []string{"POST"}},
-		{deny: true, paths: []string{"/repos/*/hooks"}},
-		{deny: true, when: `request.json.ok == true`},
-		{deny: true, when: `request.json.missing == true`},
-		{deny: true, methods: []string{"post"}, paths: []string{"/REPOS/**"}, when: `"ok" in request.json`},
+	for _, tc := range []struct {
+		name string
+		deny rule
+	}{
+		{"method", rule{deny: true, methods: []string{"POST"}}},
+		{"path", rule{deny: true, paths: []string{"/repos/*/hooks"}}},
+		{"condition", rule{deny: true, when: `request.json.ok == true`}},
+		{"condition that fails", rule{deny: true, when: `request.json.missing == true`}},
+		{"method, path, and condition", rule{deny: true, methods: []string{"post"}, paths: []string{"/REPOS/**"}, when: `"ok" in request.json`}},
 	} {
-		for _, rules := range [][]rule{append([]rule{deny}, allows...), append(slices.Clone(allows), deny)} {
-			p, origin := testPolicy(t, slices.Clone(rules)...)
-			r := httptest.NewRequest("POST", "/repos/acme/hooks", strings.NewReader(`{"ok": true}`))
-			require.Equal(t, blockedBy(requestDenied), verdict(p.request(origin, r)))
-			// A deny on a body matches a request without one, so the request
-			// that passes carries a body the denies can read.
-			r = httptest.NewRequest("GET", "/other", strings.NewReader(`{"ok": false, "missing": false}`))
-			require.Equal(t, decision{outcome: allowed}, verdict(p.request(origin, r)))
+		for order, rules := range map[string][]rule{
+			"deny first": append([]rule{tc.deny}, allows...),
+			"deny last":  append(slices.Clone(allows), tc.deny),
+		} {
+			t.Run(tc.name+", "+order, func(t *testing.T) {
+				p, origin := testPolicy(t, slices.Clone(rules)...)
+				r := httptest.NewRequest("POST", "/repos/acme/hooks", strings.NewReader(`{"ok": true}`))
+				require.Equal(t, blockedBy(requestDenied), verdict(p.request(origin, r)))
+				// A deny on a body matches a request without one, so the
+				// request that passes carries a body the denies can read.
+				r = httptest.NewRequest("GET", "/other", strings.NewReader(`{"ok": false, "missing": false}`))
+				require.Equal(t, decision{outcome: allowed}, verdict(p.request(origin, r)))
+			})
 		}
 	}
 	p, origin := testPolicy(t, append(slices.Clone(allows), rule{deny: true, origin: "project"})...)

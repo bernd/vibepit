@@ -472,6 +472,8 @@ format around them (`HTTPEntry`, sets, presets) is still to build.
   blocked if either interpretation contains `.`, `..`, `//`, or NUL, and the
   condition is evaluated once per interpretation. An allow matches only if it
   is true for every interpretation; a deny matches if it is true for any.
+  The case rule does not reach into a condition: it compares `request.path`
+  as written, so a deny by path belongs in `paths`.
 - A value read from `request.params` or `request.headers` must be
   unambiguous.
   Upstreams disagree on which value they use when a name is repeated (the
@@ -494,8 +496,8 @@ format around them (`HTTPEntry`, sets, presets) is still to build.
   condition. Scanners still receive the original client headers.
 - `request.json` is parsed strictly, for the same reason: parsers disagree
   on duplicate keys (Go's `encoding/json` takes the last one). A body with a
-  duplicate key in any object, invalid UTF-8, or data after the JSON value
-  is unparseable. `request.graphql` reads the `query` field from this strict
+  duplicate key in any object, two keys that differ only in case, invalid
+  UTF-8, or data after the JSON value is unparseable. `request.graphql` reads the `query` field from this strict
   parse. A gzip `Content-Encoding` is decoded first; any other encoding is
   unparseable.
 - `request.graphql.queryOnly` is true only when the body is a single GraphQL
@@ -503,7 +505,9 @@ format around them (`HTTPEntry`, sets, presets) is still to build.
   contains only query operations, and at least one. It is false for a
   mutation or subscription anywhere in the document and for a batched JSON
   array. It is an evaluation error when the body is unparseable, has no
-  `query` string (a persisted query), or the document doesn't parse.
+  `query` string (a persisted query), or the document doesn't parse, and
+  when the URL has a `query` parameter or a query string that doesn't parse
+  cleanly, since some servers take the document from the URL.
 - `request.git` describes a git smart-HTTP push, so rules can limit which
   refs a push changes, not just which repository it goes to:
   - `request.git.push` is true for a `POST` whose path ends in
@@ -511,7 +515,9 @@ format around them (`HTTPEntry`, sets, presets) is still to build.
     such a body as a push whatever the header says, so the proxy does too.
     It is decided per path interpretation like `request.path`: a path that
     is a push under one interpretation only fails an allow and matches a
-    deny.
+    deny. Where only the case of the method or of the path's ending
+    differs, it is an evaluation error, and `request.git.updates` is still
+    read from the body.
   - `request.git.updates` is the push's list of ref updates, each with
     `ref`, `old`, and `new` (hex object IDs) and the derived `create` (`old`
     is all zeros) and `delete` (`new` is all zeros). It comes from the

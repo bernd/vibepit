@@ -163,8 +163,9 @@ func (b *peekedBody) all() ([]byte, error) {
 }
 
 // json parses strictly. Parsers disagree on a duplicate key (encoding/json
-// takes the last one), on invalid UTF-8, and on data after the value, so a
-// body with any of them has no reading every upstream shares.
+// takes the last one, and takes keys that differ only in case for one), on
+// invalid UTF-8, and on data after the value, so a body with any of them
+// has no reading every upstream shares.
 func (b *peekedBody) json() (any, error) {
 	data, err := b.all()
 	if err != nil {
@@ -185,15 +186,20 @@ func strictJSONValue(dec *json.Decoder) (any, error) {
 	switch token {
 	case json.Delim('{'):
 		object := make(map[string]any)
+		folded := make(map[string]bool)
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
 				return nil, err
 			}
 			name, _ := key.(string)
-			if _, duplicate := object[name]; duplicate {
+			// Upper then lower maps letters with more than two cases, such
+			// as the Kelvin sign, to one spelling.
+			fold := strings.ToLower(strings.ToUpper(name))
+			if folded[fold] {
 				return nil, fmt.Errorf("duplicate key %q", name)
 			}
+			folded[fold] = true
 			if object[name], err = strictJSONValue(dec); err != nil {
 				return nil, err
 			}

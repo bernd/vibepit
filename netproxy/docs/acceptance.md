@@ -198,7 +198,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   documents, mutations after comments or fragments, and batched arrays. A
   body with a duplicate `query` key, without a `query`, or with a document
   that doesn't parse is an evaluation error, so an allow on it never matches.
-  - `TestGraphQLQueryOnly`, `TestBodyConditionsThroughTheProxy`.
+  - `TestGraphQLQueryOnly`, `TestGraphQLDocumentInTheURL`, `TestBodyConditionsThroughTheProxy`. A `query` parameter in the URL is an evaluation error too.
 - [ ] Secrets never appear in flow records, events, snapshots, API responses, or
   errors.
 - [ ] Injection only within the service's host and path binding; placeholder
@@ -232,7 +232,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   misleading `Content-Type` is still parsed. A pack larger than the cap
   streams upstream without being buffered. Referencing `request.git.updates`
   on a non-push request is an evaluation error.
-  - `TestGitPushConditions`, `TestGitRefNames`, `TestGitPushPackIsNotBuffered`, `TestBodyConditionsThroughTheProxy`, `FuzzGitUpdates`. The push rule is tested as the expression the `github-write` preset will carry; the preset itself is vibepit's.
+  - `TestGitPushConditions`, `TestGitRefNames`, `TestGitPushPackIsNotBuffered`, `TestBodyConditionsThroughTheProxy`, `FuzzGitUpdates`. The push rule is tested as the expression the `github-write` preset will carry; the preset itself is vibepit's. A method or path that is a push only in another case makes `request.git.push` an evaluation error.
 - [ ] HTTP/2 and WebSocket requests through an inspected connection.
   - Partly: HTTP/2 (`TestRequestAuthorization`). Missing: WebSocket.
 - [x] `netproxy` imports no vibepit packages (its own `go.mod` enforces it).

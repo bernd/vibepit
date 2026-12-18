@@ -148,12 +148,12 @@ func (p *policy) request(a authority, r *http.Request) decision {
 	if d.outcome == blocked || !h.requiresInspection() {
 		return d
 	}
-	// Paths are normalized only where a decision depends on one. Other
+	// The path is read only where a decision depends on it. Other
 	// requests are forwarded as they came.
 	paths := []string{""}
 	if h.readsPath() {
 		var ok bool
-		if paths, ok = pathInterpretations(r.URL); !ok {
+		if paths, ok = pathReadings(r.URL); !ok {
 			return blockedBy(requestInvalidPath)
 		}
 	}
@@ -310,17 +310,17 @@ var decodeSeparators = strings.NewReplacer("%2f", "/", "%2F", "/", "%5c", "/", "
 // Routers differ on whether an encoded separator splits a segment, and on
 // whether a segment ends at its first ";". Construct every reading as a
 // policy input without changing the URL that will be forwarded.
-func pathInterpretations(u *url.URL) ([]string, bool) {
+func pathReadings(u *url.URL) ([]string, bool) {
 	raw := u.EscapedPath()
 	if raw == "" {
 		raw = "/"
 	}
-	paths, ok := separatorInterpretations(nil, raw)
+	paths, ok := separatorReadings(nil, raw)
 	// Only a literal ";" starts parameters, so they are cut before decoding.
 	// A router that decodes separators first sees other segments to cut.
 	if ok && strings.Contains(raw, ";") {
 		for _, stripped := range []string{withoutParameters(raw), withoutParameters(decodeSeparators.Replace(raw))} {
-			if paths, ok = separatorInterpretations(paths, stripped); !ok {
+			if paths, ok = separatorReadings(paths, stripped); !ok {
 				break
 			}
 		}
@@ -336,8 +336,8 @@ func withoutParameters(raw string) string {
 	return strings.Join(segments, "/")
 }
 
-// separatorInterpretations appends the readings of raw that paths lacks.
-func separatorInterpretations(paths []string, raw string) ([]string, bool) {
+// separatorReadings appends the readings of raw that paths lacks.
+func separatorReadings(paths []string, raw string) ([]string, bool) {
 	protected, err := url.PathUnescape(protectSeparators.Replace(raw))
 	if err != nil {
 		return nil, false
