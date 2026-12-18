@@ -124,7 +124,13 @@ func TestGitPushConditions(t *testing.T) {
 			testRequest{method: "POST", target: "/acme/api.git/git-rece%E2%82%ACve-pack", body: "0000"}, evalFailed},
 		{"segment that begins with the service name", `request.git.push`,
 			testRequest{method: "POST", target: "/acme/git-receive-pack-tools", body: "0000"}, evalFailed},
-		// Only the last segment can name the service.
+		{"deletion to a path with text before the service name", `!request.git.push || ` + branchesOnly,
+			testRequest{method: "POST", target: "/acme/api.git/%20git-receive-pack", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"deletion to a path with a segment after the service name", `request.git.push && request.git.updates.exists(u, u.delete)`,
+			testRequest{method: "POST", target: "/acme/api.git/git-receive-pack/x", body: pushBody(idA + " " + zeroID + " refs/heads/main")}, evalFailed},
+		{"segments after the service name in another case", `request.git.push`,
+			testRequest{method: "POST", target: "/acme/api.git/GIT-RECEIVE-PACK/x/y", body: "0000"}, evalFailed},
+		// A segment before the last counts only if it is the name.
 		{"repository named after the service", `request.git.push`,
 			testRequest{method: "POST", target: "/acme/git-receive-pack-tools.git/issues"}, doesNot},
 		{"service name inside a segment", `request.git.push`, testRequest{method: "POST", target: "/acme/xgit-receive-pack"}, doesNot},

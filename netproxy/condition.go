@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"cel.dev/cel-go/cel"
@@ -168,12 +169,25 @@ const (
 // path. A git server takes a POST to the receive-pack path for a push
 // whatever else the request says, so nothing else decides it here.
 func askPush(method, path string) pushAnswer {
-	segment := path[strings.LastIndexByte(path, '/')+1:]
-	switch {
-	case method == http.MethodPost && segment == receivePack:
+	segments := strings.Split(path, "/")
+	last := len(segments) - 1
+	if method == http.MethodPost && segments[last] == receivePack {
 		return isAPush
-	case strings.EqualFold(method, http.MethodPost) && resemblesReceivePack(segment):
-		return mayBeAPush
+	}
+	if !strings.EqualFold(method, http.MethodPost) {
+		return notAPush
+	}
+	for i, segment := range segments {
+		// An upstream may trim what stands before the name, and may take
+		// the segments after it for extra path information. Only a
+		// segment that is the name counts there, so a repository whose
+		// name begins with it is left alone.
+		segment = strings.TrimLeftFunc(segment, func(r rune) bool {
+			return r < utf8.RuneSelf && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
+		if resemblesReceivePack(segment, i < last) {
+			return mayBeAPush
+		}
 	}
 	return notAPush
 }
@@ -184,10 +198,15 @@ func askPush(method, path string) pushAnswer {
 // upstream folds such a character, and what it trims after the name, is not
 // something to list case by case: a dotted capital I lowers to "i" in one
 // runtime and stays itself in another.
-func resemblesReceivePack(segment string) bool {
+//
+// With whole, nothing may follow the name in the segment.
+func resemblesReceivePack(segment string, whole bool) bool {
 	matched := 0
 	for _, r := range segment {
 		if matched == len(receivePack) {
+			if whole {
+				return false
+			}
 			break
 		}
 		if r < utf8.RuneSelf && !strings.EqualFold(string(r), receivePack[matched:matched+1]) {
