@@ -81,7 +81,9 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   - `TestConditionEnvironment`.
 - [x] `when` missing values: a missing parameter, header, or JSON key is an
   evaluation error; header lookups ignore case and parameter lookups do
-  not; `request.json.count == 1` holds for `"count": 1`.
+  not; `request.json.count == 1` holds for `"count": 1`. A JSON key that is
+  in the body only in another case is an evaluation error for a presence
+  test as well.
   - `TestConditionEnvironment`.
 - [x] `when` absorbed errors: an error in one operand of `||` or `&&` does
   not reach the result when the other operand decides it, in either order.

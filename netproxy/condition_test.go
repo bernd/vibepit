@@ -142,6 +142,21 @@ func TestConditionEnvironment(t *testing.T) {
 		// It does not take these for one, so they are two keys here too.
 		{"JSON keys with a dotted and a dotless i", `request.json.i == 1 && request.json["\u0130"] == 2 && request.json["\u0131"] == 3`,
 			testRequest{method: "POST", body: "{\"i\": 1, \"\u0130\": 2, \"\u0131\": 3}"}, holds},
+		// One decoder matches keys without regard to case and another
+		// exactly, so a key present only in another case cannot be asked
+		// for, not even whether it is there.
+		{"JSON key in another case", `request.json.role == "user"`, testRequest{method: "POST", body: `{"Role": "user"}`}, evalFailed},
+		{"JSON key in another case, presence", `has(request.json.role)`, testRequest{method: "POST", body: `{"Role": "user"}`}, evalFailed},
+		{"JSON key in another case, absence", `!has(request.json.role)`, testRequest{method: "POST", body: `{"Role": "user"}`}, evalFailed},
+		{"JSON key in another case, in", `"role" in request.json`, testRequest{method: "POST", body: `{"ROLE": "user"}`}, evalFailed},
+		{"JSON key in another case, indexed", `request.json["role"] == "user"`, testRequest{method: "POST", body: `{"rol\u212a": 1, "Role": "user"}`}, evalFailed},
+		{"JSON key in another case, nested", `has(request.json.user.role)`, testRequest{method: "POST", body: `{"user": {"Role": "admin"}}`}, evalFailed},
+		{"JSON key in another case, in a list", `request.json.users.all(u, !has(u.admin))`, testRequest{method: "POST", body: `{"users": [{"name": "a"}, {"Admin": true}]}`}, evalFailed},
+		{"JSON key in another case behind a presence test", `!has(request.json.role) || request.json.role == "user"`, testRequest{method: "POST", body: `{"Role": "admin"}`}, evalFailed},
+		{"JSON key as spelled next to others", `has(request.json.role) && request.json.role == "user" && !has(request.json.admin)`, testRequest{method: "POST", body: `{"role": "user", "Other": 1}`}, holds},
+		{"JSON key in another case that no condition asks for", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "user", "Admin": true}`}, holds},
+		{"JSON object compared whole", `request.json.user == {"Role": "admin"}`, testRequest{method: "POST", body: `{"user": {"Role": "admin"}}`}, holds},
+		{"JSON keys listed", `request.json.exists(key, key == "Role")`, testRequest{method: "POST", body: `{"Role": "admin"}`}, holds},
 		{"JSON that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\": \"\xff\"}"}, evalFailed},
 		{"JSON key that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\xff\": 1}"}, evalFailed},
 		{"data after the JSON value", `has(request.json.role)`, testRequest{method: "POST", body: `{} {}`}, evalFailed},
@@ -196,6 +211,7 @@ func TestGraphQLQueryOnly(t *testing.T) {
 		{"batched array", `[` + graphql(`{ viewer { login } }`) + `]`, doesNot},
 		{"empty batch", `[]`, doesNot},
 		{"only a fragment", graphql(`fragment f on User { login }`), doesNot},
+		{"query key in another case", `{"Query": "{ viewer { login } }"}`, evalFailed},
 		{"duplicate query key", `{"query": "{ viewer { login } }", "query": "mutation { addStar(input: {}) { clientMutationId } }"}`, evalFailed},
 		{"document that does not parse", graphql(`query {`), evalFailed},
 		{"no query", `{"extensions": {"persistedQuery": {"sha256Hash": "abc"}}}`, evalFailed},

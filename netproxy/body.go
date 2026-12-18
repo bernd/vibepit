@@ -13,6 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
 )
@@ -208,6 +211,54 @@ func foldCase(s string) string {
 	}, s)
 }
 
+// A jsonObject is a JSON object as conditions read it. Some decoders match
+// a key without regard to case and others exactly, so a key that is absent
+// as a condition spells it and present in another case is there for one
+// upstream and not for the other. Asking for it is an error, for a presence
+// test as well as for a read.
+type jsonObject struct {
+	traits.Mapper
+	fields map[string]any
+	folded map[string]bool // The fold of every key.
+}
+
+func newJSONObject(fields map[string]any, folded map[string]bool) *jsonObject {
+	mapper := types.DefaultTypeAdapter.NativeToValue(fields).(traits.Mapper)
+	return &jsonObject{Mapper: mapper, fields: fields, folded: folded}
+}
+
+func (o *jsonObject) inAnotherCase(key ref.Val) *types.Err {
+	name, ok := key.(types.String)
+	if !ok {
+		return nil
+	}
+	if _, exact := o.fields[string(name)]; exact || !o.folded[foldCase(string(name))] {
+		return nil
+	}
+	return types.NewErr("key %q is in the body in another case", string(name)).(*types.Err)
+}
+
+func (o *jsonObject) Find(key ref.Val) (ref.Val, bool) {
+	if err := o.inAnotherCase(key); err != nil {
+		return err, false
+	}
+	return o.Mapper.Find(key)
+}
+
+func (o *jsonObject) Get(key ref.Val) ref.Val {
+	if err := o.inAnotherCase(key); err != nil {
+		return err
+	}
+	return o.Mapper.Get(key)
+}
+
+func (o *jsonObject) Contains(key ref.Val) ref.Val {
+	if err := o.inAnotherCase(key); err != nil {
+		return err
+	}
+	return o.Mapper.Contains(key)
+}
+
 func strictJSONValue(dec *json.Decoder) (any, error) {
 	token, err := dec.Token()
 	if err != nil {
@@ -233,7 +284,7 @@ func strictJSONValue(dec *json.Decoder) (any, error) {
 			}
 		}
 		_, err := dec.Token()
-		return object, err
+		return newJSONObject(object, folded), err
 	case json.Delim('['):
 		list := []any{}
 		for dec.More() {
@@ -256,8 +307,11 @@ func graphqlQueryOnly(body any) (bool, error) {
 	if _, batch := body.([]any); batch {
 		return false, nil
 	}
-	object, _ := body.(map[string]any)
-	query, ok := object["query"].(string)
+	var query string
+	object, ok := body.(*jsonObject)
+	if ok {
+		query, ok = object.fields["query"].(string)
+	}
 	if !ok {
 		return false, errors.New("body is not a GraphQL request")
 	}
