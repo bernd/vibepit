@@ -46,6 +46,10 @@ _Avoid_: Temporary deny, dismiss
 The outcome of one flow that the proxy did not let through.
 _Avoid_: Refuse, refusal, drop
 
+**Rule origin**:
+A label the embedder puts on a rule to say where it came from, which the proxy carries and never interprets.
+_Avoid_: Source, provenance
+
 ### Secrets
 
 **Secret**:
@@ -69,6 +73,14 @@ _Avoid_: Path rule, inspection rule
 **Condition**:
 A boolean expression on a request rule that must hold for the rule to match a request.
 _Avoid_: Expression, filter, `when` clause
+
+**Path reading**:
+One of the ways an upstream may read a request path, which differ in whether an encoded separator splits a segment and whether a segment ends at its first `;`.
+_Avoid_: Normalized path, canonical path
+
+**Ref update**:
+One change a git push asks for: a ref with the object it pointed to and the object it should point to.
+_Avoid_: Push command, ref change
 
 **Request scanner**:
 A check that looks at a request for signs of data leaving and can only alert or block, never allow.

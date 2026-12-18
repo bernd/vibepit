@@ -104,6 +104,13 @@ func TestRequestAuthorization(t *testing.T) {
 						{"/private", http.StatusForbidden, 0},
 						{"/pub%6Cic?sort=recent", http.StatusNoContent, 1},
 						{"/public?q=old;new", http.StatusNoContent, 1},
+						{"/public/../private", http.StatusForbidden, 0},
+						{"/public/%2e%2e/public", http.StatusForbidden, 0},
+						{"/public/..%2Fpublic", http.StatusForbidden, 0},
+						{"/public/..%5Cpublic", http.StatusForbidden, 0},
+						{"/public/./", http.StatusForbidden, 0},
+						{"//public", http.StatusForbidden, 0},
+						{"/public%00", http.StatusForbidden, 0},
 					} {
 						before := calls.Load()
 						resp, err := client.Get(form.scheme + "://" + authority + tc.path)

@@ -2,50 +2,52 @@ package netproxy
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
-	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 
-	"cel.dev/cel-go/cel"
-	"cel.dev/cel-go/common/types"
-	"cel.dev/cel-go/ext"
+	"golang.org/x/net/http/httpguts"
 )
 
-const (
-	// Conditions come from project config, which is untrusted until approved.
-	maxConditionLength = 4096
-	// Evaluation stops here with an error. A push with a full command list
-	// costs a condition over its updates a few thousand.
-	conditionCostLimit = 100_000
-)
-
-// A rule allows or denies a host. One with paths or a condition is a request
-// rule and constrains the requests sent there.
+// A rule allows or denies a host. One with methods, paths, or a condition
+// is a request rule and constrains the requests sent there.
 type rule struct {
-	host  string // host:port
-	deny  bool
-	paths []string // nil omits the constraint. An empty expansion matches nothing.
-	when  string
+	// id names the rule in a decision. The proxy assigns it when the rule
+	// arrives, so it stays the same when the policy is compiled again.
+	id string
+	// origin says where the embedder got the rule. It is never interpreted.
+	origin  string
+	host    string // host:port
+	deny    bool
+	methods []string // nil omits the constraint.
+	paths   []string // nil omits the constraint. An empty expansion matches nothing.
+	when    string
 }
 
-type conditionRequest struct {
-	Path string `cel:"path"`
-}
+// ruleIDs hands out IDs that are unique for one proxy instance.
+type ruleIDs struct{ last atomic.Uint64 }
 
-var conditionEnv = sync.OnceValues(func() (*cel.Env, error) {
-	return cel.NewEnv(
-		ext.NativeTypes(reflect.TypeFor[conditionRequest](), ext.ParseStructTags(true)),
-		cel.Variable("request", cel.ObjectType("netproxy.conditionRequest")),
-	)
-})
+// assign returns the rules with an ID on each that had none.
+func (ids *ruleIDs) assign(rules []rule) []rule {
+	rules = slices.Clone(rules)
+	for i := range rules {
+		if rules[i].id == "" {
+			rules[i].id = "r" + strconv.FormatUint(ids.last.Add(1), 10)
+		}
+	}
+	return rules
+}
 
 type compiledRule struct {
-	deny  bool
-	paths []*regexp.Regexp
-	when  cel.Program
+	id      string
+	deny    bool
+	methods []string
+	paths   []*regexp.Regexp
+	when    *condition
 }
 
 // hostRules are the rules for one authority. Allows add up; any deny wins.
@@ -63,6 +65,9 @@ const (
 type decision struct {
 	outcome outcome
 	code    blockCode // Why, when the outcome is blocked.
+	// rule is the ID of the rule that decided: the deny that matched or the
+	// first allow that did. Empty when no rule matched.
+	rule string
 }
 
 func blockedBy(code blockCode) decision { return decision{code: code} }
@@ -79,100 +84,123 @@ type policy struct {
 	listed []listedRule
 }
 
-func (r compiledRule) isRequestRule() bool { return r.paths != nil || r.when != nil }
+func (r *compiledRule) isRequestRule() bool {
+	return r.methods != nil || r.paths != nil || r.when != nil
+}
 
-func (h hostRules) hostBlock() blockCode {
-	admitted := false
-	for _, r := range h {
+// readsPath says the rule's match depends on how the path is read.
+func (r *compiledRule) readsPath() bool {
+	return r.paths != nil || r.when != nil && r.when.readsPath
+}
+
+// host decides what every request to the host shares: a whole-host deny
+// blocks it, and without an allow that can match nothing is admitted. The
+// decision is not blocked when the host is admitted; its rule is then the
+// first allow.
+func (h hostRules) host() decision {
+	var admitting *compiledRule
+	for i := range h {
+		r := &h[i]
 		if r.deny && !r.isRequestRule() {
-			return denied
+			return decision{code: denied, rule: r.id}
 		}
-		if !r.deny && (r.paths == nil || len(r.paths) > 0) {
-			admitted = true
+		if !r.deny && admitting == nil && (r.paths == nil || len(r.paths) > 0) {
+			admitting = r
 		}
 	}
-	if !admitted {
-		return notAllowlisted
+	if admitting == nil {
+		return blockedBy(notAllowlisted)
 	}
-	return ""
+	return decision{outcome: allowed, rule: admitting.id}
 }
 
 func (h hostRules) requiresInspection() bool {
-	for _, r := range h {
-		if r.isRequestRule() {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(h, func(r compiledRule) bool { return r.isRequestRule() })
+}
+
+func (h hostRules) readsPath() bool {
+	return slices.ContainsFunc(h, func(r compiledRule) bool { return r.readsPath() })
 }
 
 // connection decides a CONNECT, which must choose between a tunneled and an
 // inspected connection before any request is visible.
 func (p *policy) connection(a authority) decision {
 	h := p.hosts[a]
-	if code := h.hostBlock(); code != "" {
-		return blockedBy(code)
+	d := h.host()
+	if d.outcome == blocked {
+		return d
 	}
+	d.outcome = tunneled
 	if h.requiresInspection() {
-		return decision{outcome: inspected}
+		d.outcome = inspected
 	}
-	return decision{outcome: tunneled}
+	return d
 }
 
 // request is complete on its own: it applies the host's allows and denies
 // before the request rules, so no caller can ask about a path alone.
-func (p *policy) request(a authority, u *url.URL) decision {
+//
+// A condition may read the start of the body. r.Body then replays what was
+// read, so the request can still be forwarded whole.
+func (p *policy) request(a authority, r *http.Request) decision {
 	h := p.hosts[a]
-	if code := h.hostBlock(); code != "" {
-		return blockedBy(code)
+	d := h.host()
+	if d.outcome == blocked || !h.requiresInspection() {
+		return d
 	}
 	// Paths are normalized only where a decision depends on one. Other
 	// requests are forwarded as they came.
-	if !h.requiresInspection() {
-		return decision{outcome: allowed}
+	paths := []string{""}
+	if h.readsPath() {
+		var ok bool
+		if paths, ok = pathInterpretations(r.URL); !ok {
+			return blockedBy(requestInvalidPath)
+		}
 	}
-	paths, ok := pathInterpretations(u)
-	if !ok {
-		return blockedBy(requestInvalidPath)
-	}
-	matched := false
-	for _, rule := range h {
-		allMatch := true
+	in := newConditionInput(a, r)
+	var allow *compiledRule
+	for i := range h {
+		rule := &h[i]
+		// The upstream may read the path either way, so an allow has to
+		// match every reading and a deny matches on any.
+		everyReading := true
 		for _, path := range paths {
-			if rule.matches(path) {
-				if rule.deny {
-					return blockedBy(requestDenied)
-				}
-			} else {
-				allMatch = false
+			if !rule.matches(in, path) {
+				everyReading = false
+			} else if rule.deny {
+				return decision{code: requestDenied, rule: rule.id}
 			}
 		}
-		if !rule.deny && allMatch {
-			matched = true
+		if !rule.deny && everyReading && allow == nil {
+			allow = rule
 		}
 	}
-	if !matched {
+	if allow == nil {
 		return blockedBy(requestNotAllowlisted)
 	}
-	return decision{outcome: allowed}
+	return decision{outcome: allowed, rule: allow.id}
 }
 
 // alias decides a name from the DNS chain of an upstream dial. A request
 // deny on the alias blocks only a tunneled connection, where the proxy
 // cannot check which site the client asks for; conn says which it is.
 func (p *policy) alias(a authority, conn outcome) decision {
-	requestDeny := false
-	for _, r := range p.hosts[a] {
+	var requestDeny *compiledRule
+	h := p.hosts[a]
+	for i := range h {
+		r := &h[i]
 		if !r.deny {
 			continue
 		}
 		if !r.isRequestRule() {
-			return blockedBy(denied)
+			return decision{code: denied, rule: r.id}
 		}
-		requestDeny = true
+		if requestDeny == nil {
+			requestDeny = r
+		}
 	}
-	if requestDeny && conn == tunneled {
-		return blockedBy(requestDenied)
+	if requestDeny != nil && conn == tunneled {
+		return decision{code: requestDenied, rule: requestDeny.id}
 	}
 	return decision{outcome: allowed}
 }
@@ -183,7 +211,12 @@ func (p *policy) rules() []listedRule { return p.listed }
 // named host, so a request rule there would bind nothing.
 func compilePolicy(rules []rule, hostPorts map[authority]bool) (*policy, error) {
 	p := &policy{hosts: make(map[authority]hostRules)}
+	ids := make(map[string]bool)
 	for _, rule := range rules {
+		if rule.id != "" && ids[rule.id] {
+			return nil, fmt.Errorf("rule ID %q is used twice", rule.id)
+		}
+		ids[rule.id] = true
 		a, err := parseAuthority(rule.host, "")
 		if err != nil {
 			return nil, err
@@ -202,7 +235,20 @@ func compilePolicy(rules []rule, hostPorts map[authority]bool) (*policy, error) 
 }
 
 func compileRule(rule rule) (compiledRule, error) {
-	cr := compiledRule{deny: rule.deny}
+	cr := compiledRule{id: rule.id, deny: rule.deny}
+	if rule.methods != nil {
+		if len(rule.methods) == 0 {
+			return compiledRule{}, fmt.Errorf("methods: empty list")
+		}
+		cr.methods = make([]string, 0, len(rule.methods))
+	}
+	for _, method := range rule.methods {
+		// A tunnel has no requests, so no request rule can bind CONNECT.
+		if !httpguts.ValidHeaderFieldName(method) || strings.EqualFold(method, http.MethodConnect) {
+			return compiledRule{}, fmt.Errorf("invalid method %q", method)
+		}
+		cr.methods = append(cr.methods, method)
+	}
 	if rule.paths != nil {
 		cr.paths = make([]*regexp.Regexp, 0, len(rule.paths))
 	}
@@ -221,24 +267,6 @@ func compileRule(rule rule) (compiledRule, error) {
 		cr.when = prog
 	}
 	return cr, nil
-}
-
-func compileCondition(source string) (cel.Program, error) {
-	if len(source) > maxConditionLength {
-		return nil, fmt.Errorf("longer than %d bytes", maxConditionLength)
-	}
-	env, err := conditionEnv()
-	if err != nil {
-		return nil, err
-	}
-	ast, issues := env.Compile(source)
-	if err := issues.Err(); err != nil {
-		return nil, err
-	}
-	if !ast.OutputType().IsExactType(cel.BoolType) {
-		return nil, fmt.Errorf("result is %s, not bool", ast.OutputType())
-	}
-	return env.Program(ast, cel.CostLimit(conditionCostLimit))
 }
 
 func compilePath(pattern string, deny bool) (*regexp.Regexp, error) {
@@ -337,22 +365,29 @@ func separatorInterpretations(paths []string, raw string) ([]string, bool) {
 	return paths, true
 }
 
-func (r compiledRule) matches(path string) bool {
-	matched := r.paths == nil
-	for _, re := range r.paths {
-		if re.MatchString(path) {
-			matched = true
-			break
+// matches reports whether the rule matches the request under one reading
+// of its path. Where the proxy cannot tell how the upstream reads a request,
+// an allow must not widen and a deny must not narrow: an allow compares
+// methods and paths exactly and a deny without regard to case, and a
+// condition that cannot be evaluated fails an allow and matches a deny.
+func (r *compiledRule) matches(in *conditionInput, path string) bool {
+	if r.methods != nil && !slices.ContainsFunc(r.methods, func(method string) bool {
+		if r.deny {
+			return strings.EqualFold(method, in.request.Method)
 		}
+		return method == in.request.Method
+	}) {
+		return false
 	}
-	if !matched || r.when == nil {
-		return matched
+	if r.paths != nil && !slices.ContainsFunc(r.paths, func(re *regexp.Regexp) bool { return re.MatchString(path) }) {
+		return false
 	}
-	// An error that reaches the result fails closed: an allow does not match
-	// and a deny does.
-	value, _, err := r.when.Eval(map[string]any{"request": conditionRequest{Path: path}})
+	if r.when == nil {
+		return true
+	}
+	holds, err := r.when.holds(in, path)
 	if err != nil {
 		return r.deny
 	}
-	return value == types.True
+	return holds
 }

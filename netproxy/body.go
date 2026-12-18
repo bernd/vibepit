@@ -1,0 +1,240 @@
+package netproxy
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/parser"
+)
+
+// What conditions may read of a body, encoded and decoded. A body past it
+// cannot be read, which fails an allow and matches a deny.
+const maxConditionBody = 64 << 10
+
+var errBodyTooLarge = fmt.Errorf("body is larger than %d bytes", maxConditionBody)
+
+// A peekedBody lets conditions read the start of a request body that is
+// then forwarded whole. Only what a condition read is held in memory; the
+// rest streams from the client.
+type peekedBody struct {
+	source   io.ReadCloser
+	encoding string
+	peeked   []byte // Read from source so far, by conditions.
+	sent     int    // How much of peeked the forwarded body has returned.
+	err      error  // The error that ended peeking.
+}
+
+func newPeekedBody(source io.ReadCloser, header http.Header) *peekedBody {
+	if source == nil {
+		source = http.NoBody
+	}
+	return &peekedBody{source: source, encoding: strings.Join(header.Values("Content-Encoding"), ",")}
+}
+
+func (b *peekedBody) Read(p []byte) (int, error) {
+	if b.sent < len(b.peeked) {
+		n := copy(p, b.peeked[b.sent:])
+		b.sent += n
+		return n, nil
+	}
+	return b.source.Read(p)
+}
+
+func (b *peekedBody) Close() error { return b.source.Close() }
+
+// A peekReader reads the body from its start. As an io.ByteReader it gives
+// a decoder no more than it asks for, so what follows a compressed stream
+// can be told from its end.
+type peekReader struct {
+	body   *peekedBody
+	offset int
+}
+
+func (r *peekReader) Read(p []byte) (int, error) {
+	b := r.body
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for r.offset == len(b.peeked) && b.err == nil {
+		b.fill(len(p))
+	}
+	if r.offset < min(len(b.peeked), maxConditionBody) {
+		n := copy(p, b.peeked[r.offset:min(len(b.peeked), maxConditionBody)])
+		r.offset += n
+		return n, nil
+	}
+	return 0, b.err
+}
+
+// fill reads up to n more bytes from the source. One byte past the cap
+// tells a body that ends there from one that goes on; it is kept, since it
+// has to be forwarded.
+func (b *peekedBody) fill(n int) {
+	start := len(b.peeked)
+	n = min(n, maxConditionBody+1-start)
+	b.peeked = slices.Grow(b.peeked, n)
+	read, err := b.source.Read(b.peeked[start : start+n])
+	b.peeked = b.peeked[:start+read]
+	switch {
+	case len(b.peeked) > maxConditionBody:
+		b.err = errBodyTooLarge
+	case err != nil:
+		b.err = err
+	}
+}
+
+func (r *peekReader) ReadByte() (byte, error) {
+	var p [1]byte
+	for {
+		n, err := r.Read(p[:])
+		if n == 1 {
+			return p[0], nil
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+}
+
+// decoded reads the body as the upstream will after undoing its
+// Content-Encoding. The cap counts decoded bytes as well, so a small
+// compressed body cannot inflate past it.
+func (b *peekedBody) decoded() (io.Reader, *peekReader, error) {
+	raw := &peekReader{body: b}
+	switch strings.ToLower(strings.TrimSpace(b.encoding)) {
+	case "", "identity":
+		return raw, raw, nil
+	case "gzip", "x-gzip":
+		zr, err := gzip.NewReader(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		zr.Multistream(false)
+		return &cappedReader{reader: zr, left: maxConditionBody}, raw, nil
+	}
+	return nil, nil, fmt.Errorf("unsupported Content-Encoding %q", b.encoding)
+}
+
+type cappedReader struct {
+	reader io.Reader
+	left   int
+}
+
+func (r *cappedReader) Read(p []byte) (int, error) {
+	if r.left == 0 {
+		// Only a read that returns data shows the stream goes on.
+		var one [1]byte
+		if n, err := r.reader.Read(one[:]); n == 0 {
+			return 0, err
+		}
+		return 0, errBodyTooLarge
+	}
+	n, err := r.reader.Read(p[:min(len(p), r.left)])
+	r.left -= n
+	return n, err
+}
+
+// all reads the whole decoded body, which must end where its encoding does.
+func (b *peekedBody) all() ([]byte, error) {
+	decoded, raw, err := b.decoded()
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(decoded)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := raw.ReadByte(); err != io.EOF {
+		if err == nil {
+			err = errors.New("data after the end of the encoded body")
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
+// json parses strictly. Parsers disagree on a duplicate key (encoding/json
+// takes the last one), on invalid UTF-8, and on data after the value, so a
+// body with any of them has no reading every upstream shares.
+func (b *peekedBody) json() (any, error) {
+	data, err := b.all()
+	if err != nil {
+		return nil, err
+	}
+	// Valid also bounds the nesting, so the walk below cannot run deep.
+	if !utf8.Valid(data) || !json.Valid(data) {
+		return nil, errors.New("body is not valid JSON")
+	}
+	return strictJSONValue(json.NewDecoder(bytes.NewReader(data)))
+}
+
+func strictJSONValue(dec *json.Decoder) (any, error) {
+	token, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch token {
+	case json.Delim('{'):
+		object := make(map[string]any)
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			name, _ := key.(string)
+			if _, duplicate := object[name]; duplicate {
+				return nil, fmt.Errorf("duplicate key %q", name)
+			}
+			if object[name], err = strictJSONValue(dec); err != nil {
+				return nil, err
+			}
+		}
+		_, err := dec.Token()
+		return object, err
+	case json.Delim('['):
+		list := []any{}
+		for dec.More() {
+			value, err := strictJSONValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			list = append(list, value)
+		}
+		_, err := dec.Token()
+		return list, err
+	}
+	return token, nil
+}
+
+// graphqlQueryOnly says whether a parsed body is one GraphQL request that
+// can only read. The document goes through a real parser: a text check
+// would miss a mutation after a comment or a fragment.
+func graphqlQueryOnly(body any) (bool, error) {
+	if _, batch := body.([]any); batch {
+		return false, nil
+	}
+	object, _ := body.(map[string]any)
+	query, ok := object["query"].(string)
+	if !ok {
+		return false, errors.New("body is not a GraphQL request")
+	}
+	document, err := parser.ParseQuery(&ast.Source{Input: query})
+	if err != nil {
+		return false, err
+	}
+	for _, operation := range document.Operations {
+		if operation.Operation != ast.Query {
+			return false, nil
+		}
+	}
+	return len(document.Operations) > 0, nil
+}

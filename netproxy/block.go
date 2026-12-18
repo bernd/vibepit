@@ -31,6 +31,7 @@ type block struct {
 	reason     string    // The text the client is answered with.
 	authority  authority // Zero when the client's target did not parse.
 	serverName string    // The name a tunnel's ClientHello asked for.
+	rule       string    // The ID of the rule that blocked, when one did.
 }
 
 func (b *block) Error() string { return b.reason }

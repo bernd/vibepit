@@ -1,0 +1,260 @@
+package netproxy
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+type testRequest struct {
+	method, target string
+	header         http.Header
+	body           string
+}
+
+func (tr testRequest) build() *http.Request {
+	method, target := tr.method, tr.target
+	if method == "" {
+		method = http.MethodGet
+	}
+	if target == "" {
+		target = "/"
+	}
+	r := httptest.NewRequest(method, target, strings.NewReader(tr.body))
+	for name, values := range tr.header {
+		r.Header[name] = values
+	}
+	return r
+}
+
+const (
+	holds      = "true"
+	doesNot    = "false"
+	evalFailed = "error"
+)
+
+// conditionResult evaluates a condition as an allow and as a deny. One that
+// holds matches both and one that does not matches neither. An evaluation
+// error fails the allow and matches the deny.
+func conditionResult(t *testing.T, when string, tr testRequest) string {
+	t.Helper()
+	allow, origin := testPolicy(t, rule{when: when})
+	deny, _ := testPolicy(t, rule{}, rule{deny: true, when: when})
+	allowed := allow.request(origin, tr.build()).outcome == allowed
+	denied := deny.request(origin, tr.build()).code == requestDenied
+	switch {
+	case allowed && denied:
+		return holds
+	case !allowed && !denied:
+		return doesNot
+	case !allowed && denied:
+		return evalFailed
+	}
+	t.Fatalf("%s: the allow matched and the deny did not", when)
+	return ""
+}
+
+func gzipped(t *testing.T, data string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, err := zw.Write([]byte(data))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	return buf.String()
+}
+
+func TestConditionEnvironment(t *testing.T) {
+	gzip := http.Header{"Content-Encoding": {"gzip"}}
+	for _, tc := range []struct {
+		name, when string
+		request    testRequest
+		want       string
+	}{
+		{"method, host, and port", `request.method == "POST" && request.host == "origin.test" && request.port == 443`,
+			testRequest{method: "POST"}, holds},
+		{"method is as sent", `request.method == "POST"`, testRequest{method: "post"}, doesNot},
+
+		{"parameter", `request.params["ref"] == "main"`, testRequest{target: "/?ref=main"}, holds},
+		{"parameter is decoded", `request.params["a b"] == "c/d"`, testRequest{target: "/?a%20b=c%2Fd"}, holds},
+		{"missing parameter", `request.params["ref"] == "main"`, testRequest{}, evalFailed},
+		{"missing parameter is not empty", `request.params["ref"] == ""`, testRequest{}, evalFailed},
+		{"absent parameter", `"ref" in request.params`, testRequest{}, doesNot},
+		{"present parameter", `"ref" in request.params && request.params["ref"] != ""`, testRequest{target: "/?ref=main"}, holds},
+		{"parameter names are exact", `"Ref" in request.params`, testRequest{target: "/?ref=main"}, doesNot},
+		{"repeated parameter", `request.params["ref"] == "main"`, testRequest{target: "/?ref=main&ref=other"}, evalFailed},
+		{"repeated parameter with equal values", `request.params["ref"] == "main"`, testRequest{target: "/?ref=main&ref=main"}, evalFailed},
+		{"repeated parameter is present", `"ref" in request.params`, testRequest{target: "/?ref=main&ref=other"}, holds},
+		{"has reads a repeated parameter", `has(request.params.ref)`, testRequest{target: "/?ref=main&ref=other"}, evalFailed},
+		{"another parameter is repeated", `request.params["ref"] == "main"`, testRequest{target: "/?ref=main&x=1&x=2"}, holds},
+		{"semicolon separator", `request.params["a"] == "1"`, testRequest{target: "/?a=1;b=2"}, evalFailed},
+		{"semicolon separator, presence", `"a" in request.params`, testRequest{target: "/?a=1;b=2"}, evalFailed},
+		{"invalid escape", `"a" in request.params`, testRequest{target: "/?a=1&b=%zz"}, evalFailed},
+		{"parameter that is not UTF-8", `request.params["a"] == "x"`, testRequest{target: "/?a=%ff"}, evalFailed},
+
+		{"header", `request.headers["x-kind"] == "a"`, testRequest{header: http.Header{"X-Kind": {"a"}}}, holds},
+		{"header names ignore case", `request.headers["X-KIND"] == "a" && "x-Kind" in request.headers`, testRequest{header: http.Header{"X-Kind": {"a"}}}, holds},
+		{"missing header", `request.headers["x-kind"] == "a"`, testRequest{}, evalFailed},
+		{"absent header", `"x-kind" in request.headers`, testRequest{}, doesNot},
+		{"repeated header", `request.headers["x-kind"] == "a"`, testRequest{header: http.Header{"X-Kind": {"a", "b"}}}, evalFailed},
+		{"repeated header is present", `"x-kind" in request.headers`, testRequest{header: http.Header{"X-Kind": {"a", "b"}}}, holds},
+		{"header repeated in two spellings", `request.headers["x-kind"] == "a"`, testRequest{header: http.Header{"X-Kind": {"a"}, "x-kind": {"b"}}}, evalFailed},
+		{"comma-joined header is one value", `request.headers["x-kind"] == "a"`, testRequest{header: http.Header{"X-Kind": {"a, b"}}}, doesNot},
+		{"comma-joined header as sent", `request.headers["x-kind"] == "a, b"`, testRequest{header: http.Header{"X-Kind": {"a, b"}}}, holds},
+		{"header that is not UTF-8", `request.headers["x-kind"] == "a"`, testRequest{header: http.Header{"X-Kind": {"a\xff"}}}, evalFailed},
+		{"hop-by-hop header", `request.headers["te"] == "trailers"`, testRequest{header: http.Header{"Te": {"trailers"}}}, evalFailed},
+		{"hop-by-hop header, absent", `"proxy-authorization" in request.headers`, testRequest{}, evalFailed},
+		{"forwarding header", `"X-Forwarded-For" in request.headers`, testRequest{header: http.Header{"X-Forwarded-For": {"10.0.0.1"}}}, evalFailed},
+		{"header the transport writes", `"content-length" in request.headers`, testRequest{}, evalFailed},
+		{"host header", `request.headers["host"] == "origin.test"`, testRequest{}, evalFailed},
+		{"header named in Connection", `"x-hop" in request.headers`, testRequest{header: http.Header{"Connection": {"close, X-Hop"}, "X-Hop": {"1"}}}, evalFailed},
+		{"header named in Connection, absent", `"x-hop" in request.headers`, testRequest{header: http.Header{"Connection": {"x-hop"}}}, evalFailed},
+		{"removed headers are not listed", `request.headers.exists(name, name == "x-hop" || name == "te")`,
+			testRequest{header: http.Header{"Connection": {"x-hop"}, "X-Hop": {"1"}, "Te": {"trailers"}, "X-Kind": {"a"}}}, doesNot},
+
+		{"JSON number", `request.json.count == 1`, testRequest{method: "POST", body: `{"count": 1}`}, holds},
+		{"JSON number with a fraction", `request.json.count == 1.5`, testRequest{method: "POST", body: `{"count": 1.5}`}, holds},
+		{"JSON nesting", `request.json.a.b[1] == "x"`, testRequest{method: "POST", body: `{"a": {"b": [null, "x"]}}`}, holds},
+		{"missing JSON key", `request.json.role == "admin"`, testRequest{method: "POST", body: `{}`}, evalFailed},
+		{"absent JSON key", `has(request.json.role)`, testRequest{method: "POST", body: `{}`}, doesNot},
+		{"present JSON key", `has(request.json.role) && request.json.role == "admin"`, testRequest{method: "POST", body: `{"role": "admin"}`}, holds},
+		{"duplicate JSON key", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "admin", "role": "user"}`}, evalFailed},
+		{"duplicate JSON key the condition does not read", `request.json.role == "user"`, testRequest{method: "POST", body: `{"role": "user", "a": [{"b": 1, "b": 1}]}`}, evalFailed},
+		{"JSON that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\": \"\xff\"}"}, evalFailed},
+		{"JSON key that is not UTF-8", `has(request.json.role)`, testRequest{method: "POST", body: "{\"a\xff\": 1}"}, evalFailed},
+		{"data after the JSON value", `has(request.json.role)`, testRequest{method: "POST", body: `{} {}`}, evalFailed},
+		{"malformed JSON", `has(request.json.role)`, testRequest{method: "POST", body: `{"role": }`}, evalFailed},
+		{"no body", `has(request.json.role)`, testRequest{}, evalFailed},
+		{"JSON at the cap", `request.json.pad.size() > 0`, testRequest{method: "POST", body: `{"pad": "` + strings.Repeat("a", maxConditionBody-11) + `"}`}, holds},
+		{"JSON over the cap", `request.json.pad.size() > 0`, testRequest{method: "POST", body: `{"pad": "` + strings.Repeat("a", maxConditionBody-10) + `"}`}, evalFailed},
+		{"JSON nested deep", `request.json.size() >= 0`, testRequest{method: "POST", body: strings.Repeat("[", 30_000) + strings.Repeat("]", 30_000)}, evalFailed},
+		{"JSON nested past the cap", `request.json.size() >= 0`, testRequest{method: "POST", body: strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000)}, evalFailed},
+		{"gzip JSON", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`)}, holds},
+		{"gzip JSON that inflates past the cap", `request.json.pad.size() > 0`,
+			testRequest{method: "POST", header: gzip, body: gzipped(t, `{"pad": "`+strings.Repeat("a", maxConditionBody)+`"}`)}, evalFailed},
+		{"data after the gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`) + "x"}, evalFailed},
+		{"second gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`) + gzipped(t, " ")}, evalFailed},
+		{"truncated gzip stream", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: gzipped(t, `{"count": 1}`)[:12]}, evalFailed},
+		{"body that is not gzip", `request.json.count == 1`, testRequest{method: "POST", header: gzip, body: `{"count": 1}`}, evalFailed},
+		{"another encoding", `request.json.count == 1`, testRequest{method: "POST", header: http.Header{"Content-Encoding": {"br"}}, body: `{"count": 1}`}, evalFailed},
+		{"two encodings", `request.json.count == 1`, testRequest{method: "POST", header: http.Header{"Content-Encoding": {"gzip", "gzip"}}, body: gzipped(t, gzipped(t, `{"count": 1}`))}, evalFailed},
+
+		{"the other operand of || decides", `request.params["x"] == "a" || request.path.startsWith("/pub/")`, testRequest{target: "/pub/a?x=1&x=2"}, holds},
+		{"the other operand of || decides, reversed", `request.path.startsWith("/pub/") || request.params["x"] == "a"`, testRequest{target: "/pub/a?x=1&x=2"}, holds},
+		{"the other operand of || does not decide", `request.params["x"] == "a" || request.path.startsWith("/pub/")`, testRequest{target: "/other?x=1&x=2"}, evalFailed},
+		{"the other operand of || does not decide, reversed", `request.path.startsWith("/pub/") || request.params["x"] == "a"`, testRequest{target: "/other?x=1&x=2"}, evalFailed},
+		{"the other operand of && decides", `request.json.role == "admin" && request.method == "POST"`, testRequest{body: `{`}, doesNot},
+		{"the other operand of && decides, reversed", `request.method == "POST" && request.json.role == "admin"`, testRequest{body: `{`}, doesNot},
+		{"the other operand of && does not decide", `request.json.role == "admin" && request.method == "GET"`, testRequest{body: `{`}, evalFailed},
+		{"the other operand of && does not decide, reversed", `request.method == "GET" && request.json.role == "admin"`, testRequest{body: `{`}, evalFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, conditionResult(t, tc.when, tc.request))
+		})
+	}
+}
+
+func TestGraphQLQueryOnly(t *testing.T) {
+	graphql := func(query string) string { return fmt.Sprintf(`{"query": %q}`, query) }
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"query", graphql(`query { viewer { login } }`), holds},
+		{"shorthand query", graphql(`{ viewer { login } }`), holds},
+		{"queries and a fragment", graphql(`fragment f on User { login } query A { viewer { ...f } } query B { viewer { id } }`), holds},
+		{"variables and an operation name", `{"query": "query A { viewer { login } }", "operationName": "A", "variables": {"mutation": true}}`, holds},
+		{"the word in a string", graphql(`{ search(query: "mutation { x }") { id } }`), holds},
+		{"mutation", graphql(`mutation { addStar(input: {}) { clientMutationId } }`), doesNot},
+		{"subscription", graphql(`subscription { issues { id } }`), doesNot},
+		{"query and mutation", graphql(`query A { viewer { login } } mutation B { addStar(input: {}) { clientMutationId } }`), doesNot},
+		{"mutation after a comment", graphql("# query { viewer { login } }\nmutation { addStar(input: {}) { clientMutationId } }"), doesNot},
+		{"mutation after a fragment", graphql(`fragment f on User { login } mutation { addStar(input: {}) { clientMutationId } }`), doesNot},
+		// The parser bounds nesting itself, so a hostile document is an error.
+		{"deeply nested query", graphql(strings.Repeat("{ a ", 10_000) + strings.Repeat("}", 10_000)), evalFailed},
+		{"batched array", `[` + graphql(`{ viewer { login } }`) + `]`, doesNot},
+		{"empty batch", `[]`, doesNot},
+		{"only a fragment", graphql(`fragment f on User { login }`), doesNot},
+		{"duplicate query key", `{"query": "{ viewer { login } }", "query": "mutation { addStar(input: {}) { clientMutationId } }"}`, evalFailed},
+		{"document that does not parse", graphql(`query {`), evalFailed},
+		{"no query", `{"extensions": {"persistedQuery": {"sha256Hash": "abc"}}}`, evalFailed},
+		{"query that is not a string", `{"query": ["{ viewer { login } }"]}`, evalFailed},
+		{"no body", ``, evalFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := testRequest{method: "POST", target: "/graphql", body: tc.body}
+			require.Equal(t, tc.want, conditionResult(t, `request.graphql.queryOnly`, request))
+			// What matters is that a mutation is never allowed as a query.
+			allow, origin := testPolicy(t, rule{methods: []string{"POST"}, paths: []string{"/graphql"}, when: `request.graphql.queryOnly`})
+			require.Equal(t, tc.want == holds, allow.request(origin, request.build()).outcome == allowed)
+		})
+	}
+}
+
+// A condition reads the start of a body that is then forwarded whole.
+func TestConditionLeavesBodyToForward(t *testing.T) {
+	for _, tc := range []struct {
+		name, when, body string
+	}{
+		{"JSON", `request.json.count == 1`, `{"count": 1}`},
+		{"JSON over the cap", `request.json.count == 1`, `{"count": 1, "pad": "` + strings.Repeat("a", 2*maxConditionBody) + `"}`},
+		{"malformed JSON", `request.json.count == 1`, `{"count": `},
+		{"body no condition reads", `request.method == "POST"`, `{"count": 1}`},
+		{"empty", `has(request.json.count)`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, origin := testPolicy(t, rule{when: tc.when}, rule{deny: true, when: `has(request.json.blocked) && request.json.blocked == true`})
+			r := testRequest{method: "POST", body: tc.body}.build()
+			p.request(origin, r)
+			got, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.Equal(t, tc.body, string(got))
+		})
+	}
+}
+
+type countingReader struct {
+	reader io.Reader
+	read   int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	r.read += n
+	return n, err
+}
+
+// A body over the cap is not read into memory to find that out.
+func TestConditionReadsNoMoreBodyThanItNeeds(t *testing.T) {
+	p, origin := testPolicy(t, rule{when: `request.json.count == 1`})
+	body := &countingReader{reader: strings.NewReader(strings.Repeat(" ", 10*maxConditionBody))}
+	r := httptest.NewRequest("POST", "/", body)
+	require.Equal(t, blockedBy(requestNotAllowlisted), p.request(origin, r))
+	require.Equal(t, maxConditionBody+1, body.read)
+
+	// A body no condition reads is not touched: it streams from the client
+	// to the upstream.
+	p, origin = testPolicy(t, rule{methods: []string{"POST"}, when: `request.path == "/"`})
+	body = &countingReader{reader: strings.NewReader(strings.Repeat(" ", 10*maxConditionBody))}
+	r = httptest.NewRequest("POST", "/", body)
+	require.Equal(t, allowed, p.request(origin, r).outcome)
+	require.Zero(t, body.read)
+}
+
+func TestConditionsThatFailToLoad(t *testing.T) {
+	for _, when := range []string{
+		`request.params`, `request.params["a"] == 1`, `request.headers.host`, `request.port == "443"`,
+		`request.git.updates.all(u, u.missing)`, `request.git.updates.all(u, u.delete == "yes")`,
+		`request.graphql == true`, `request.graphql.mutation`, `request.git`, `request`, `request.body == ""`,
+		`request.path.matches("[")`, `request.json.force`, `request.path.lowerAscii() == "/"`,
+	} {
+		_, err := compileCondition(when)
+		require.Error(t, err, when)
+	}
+}

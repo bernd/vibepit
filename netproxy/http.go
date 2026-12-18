@@ -24,9 +24,10 @@ type proxy struct {
 	// The policy is replaced as a whole, never changed. Whoever decides
 	// loads it at that moment, the dialer included, so a replacement
 	// reaches every later connection, request, and dial.
-	policy atomic.Pointer[policy]
-	dialer *upstreamDialer
-	roots  *x509.CertPool
+	policy  atomic.Pointer[policy]
+	ruleIDs ruleIDs
+	dialer  *upstreamDialer
+	roots   *x509.CertPool
 	// onBlock is called once for every block, on the goroutine serving the
 	// flow. It must return promptly: the client waits for it.
 	onBlock func(block)
@@ -40,11 +41,11 @@ func newProxy(rules []rule, ca *inspectionCA, roots *x509.CertPool, cfg upstream
 	if err != nil {
 		return nil, err
 	}
-	pol, err := compilePolicy(rules, dialer.hostPorts)
+	p := &proxy{ca: ca, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
+	pol, err := compilePolicy(p.ruleIDs.assign(rules), dialer.hostPorts)
 	if err != nil {
 		return nil, err
 	}
-	p := &proxy{ca: ca, dialer: dialer, roots: roots, transports: make(map[authority]*http.Transport)}
 	p.policy.Store(pol)
 	dialer.alias = func(a authority, conn outcome) decision { return p.policy.Load().alias(a, conn) }
 	checked := make(map[authority]bool)
@@ -105,7 +106,11 @@ func (p *proxy) transport(a authority) *http.Transport {
 			// so both pin the authority and dial alike.
 			return p.dialer.dial(ctx, up, inspected)
 		},
-		TLSClientConfig:     &tls.Config{RootCAs: p.roots},
+		TLSClientConfig: &tls.Config{RootCAs: p.roots},
+		// The transport would otherwise ask for gzip on its own and undo
+		// it: the upstream would get a header the client never sent, and
+		// the client a body the upstream never sent.
+		DisableCompression:  true,
 		ForceAttemptHTTP2:   true,
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
@@ -150,7 +155,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case tunneled:
 		p.serveTunnel(w, r, a)
 	default:
-		p.block(w, &block{code: d.code, reason: "origin is not allowed", authority: a})
+		p.block(w, &block{code: d.code, reason: "origin is not allowed", authority: a, rule: d.rule})
 	}
 }
 
@@ -182,7 +187,7 @@ func (p *proxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) 
 // forward asks policy at every request, so a request on a connection that
 // is already open is decided by the rules in force when it arrives.
 func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, scheme string) {
-	if d := p.policy.Load().request(a, r.URL); d.outcome == blocked {
+	if d := p.policy.Load().request(a, r); d.outcome == blocked {
 		reason := "request blocked by policy"
 		switch d.code {
 		case notAllowlisted, denied:
@@ -190,7 +195,7 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, sch
 		case requestInvalidPath:
 			reason = "request path has a dot segment, an empty segment, or a NUL, which no rule can match"
 		}
-		p.block(w, &block{code: d.code, reason: reason, authority: a})
+		p.block(w, &block{code: d.code, reason: reason, authority: a, rule: d.rule})
 		return
 	}
 	rp := httputil.ReverseProxy{

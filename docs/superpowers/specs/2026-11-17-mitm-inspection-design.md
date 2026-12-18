@@ -425,34 +425,48 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   the original bytes so signed URLs keep working. Encoded package names such
   as `/@scope%2fname` pass whenever both interpretations fit the rule (e.g.
   under `/**`).
-- Tests check authorization and injection against the path the upstream
-  actually receives.
 - Allows match case-sensitively; denies match case-insensitively.
 - Path patterns don't match query strings; use `when`.
 - Methods omitted means any. `read-only` means GET, HEAD, OPTIONS. No
-  `read-write`.
+  `read-write`. vibepit expands `read-only`; `netproxy` takes method lists.
+  An allow compares methods exactly and a deny without regard to case, as
+  with paths. `CONNECT` can't be listed. A host restricted by method alone
+  is inspected, and its paths are forwarded unread.
+
+Path matching, methods, and the conditions below are built in `netproxy`
+and pinned by its tests; the reasoning is in ADRs
+[0004](../../../netproxy/docs/adr/0004-path-matching-two-interpretations.md)
+and [0005](../../../netproxy/docs/adr/0005-cel-for-conditions.md). What
+stays here is the reference the user docs will be written from. The config
+format around them (`HTTPEntry`, sets, presets) is still to build.
 
 **`when` conditions.**
 - Conditions are written in CEL: boolean expressions, no I/O, type-checked
   at load. The functions are the CEL standard library, with no extensions.
-  Before exposing config, verify the rest of the documented environment and
-  the collection examples against it.
+  The result must be a boolean: a JSON value alone has no static type, so
+  the condition is `request.json.force == true`, not `request.json.force`.
 - Error behaviour is the proxy's: an evaluation error that reaches the
   condition's result makes an allow rule not match and a deny rule match.
   CEL's `||` and `&&` are commutative, so an error in one operand does not
   reach the result when the other operand decides it.
 - A condition longer than 4096 bytes is rejected at load. Evaluation has a
   cost limit; exceeding it is an evaluation error.
-- Environment: `request.method`, `request.host`, `request.port`,
-  `request.path`, `request.params` and `request.headers` (maps from name to
-  value), `request.json` (request body parsed as JSON, only when the
-  condition references it), `request.graphql.queryOnly`,
-  `request.git.push`, and `request.git.updates`.
+- Environment: `request.method` (as sent), `request.host`, `request.port`
+  (an integer), `request.path`, `request.params` and `request.headers` (maps
+  from name to value), `request.json` (request body parsed as JSON, only
+  when the condition references it), `request.graphql.queryOnly`,
+  `request.git.push`, and `request.git.updates`. These are the only names;
+  `request` alone is not a value.
 - A missing parameter, header, or JSON key is an evaluation error, not an
   empty value. Test presence first: `"ref" in request.params`,
-  `has(request.json.role)`. Header names are looked up without regard to
-  case; parameter names are exact. JSON numbers are doubles, and a test pins
-  that `request.json.count == 1` holds for `"count": 1`.
+  `has(request.json.role)`. For parameters and headers use `in`, not `has`,
+  which reads the value. Header names are looked up without regard to
+  case; parameter names are exact. JSON numbers are doubles, so
+  `request.json.count == 1` holds for `"count": 1`.
+- Since an error matches a deny, a deny that reads a value matches every
+  request without it: a deny on `request.json.blocked == true` matches a
+  request with no body. Test presence first, or select the requests with
+  `methods` and `paths`.
 - A condition that references `request.path` is a path decision and follows
   the path rules above, even on a rule without `paths`: the request is
   blocked if either interpretation contains `.`, `..`, `//`, or NUL, and the
@@ -465,45 +479,53 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
   when a parameter or header whose value the condition reads appears more
   than once, or when the condition reads `request.params` and the query
   string doesn't parse cleanly (for example `;` separators or invalid
-  escapes). Reading an ambiguous value is an evaluation error. A presence
-  test (`in`) on a repeated name is true: upstreams agree that it is there.
+  escapes). Reading an ambiguous value is an evaluation error, and so is
+  reading one that is not valid UTF-8. A presence test (`in`) on a repeated
+  name is true: upstreams agree that it is there.
 - Header conditions read the outbound end-to-end headers after the proxy's
   hop-by-hop and forwarding-header cleanup. A reference to a header removed,
   rewritten, or synthesized by the proxy or its transport is an evaluation
-  error. This includes service credential headers on active binding origins.
-  Use an explicit error for those names even when the inbound header is
-  absent. The policy never needs a real credential to evaluate a condition.
-  Scanners still receive the original client headers. Test a condition on
-  a removed header and one on a preserved header against what the upstream
-  actually receives.
+  error, whether or not the client sent it. Built: the hop-by-hop headers
+  and any header the request's `Connection` names, `Forwarded` and
+  `X-Forwarded-*`, `Host` (use `request.host`), and `Content-Length`. Still
+  to build, with secrets: service credential headers on active binding
+  origins, with an explicit error for those names even when the inbound
+  header is absent. The policy never needs a real credential to evaluate a
+  condition. Scanners still receive the original client headers.
 - `request.json` is parsed strictly, for the same reason: parsers disagree
   on duplicate keys (Go's `encoding/json` takes the last one). A body with a
   duplicate key in any object, invalid UTF-8, or data after the JSON value
   is unparseable. `request.graphql` reads the `query` field from this strict
-  parse.
+  parse. A gzip `Content-Encoding` is decoded first; any other encoding is
+  unparseable.
 - `request.graphql.queryOnly` is true only when the body is a single GraphQL
-  request (not a batched JSON array) whose document, parsed with a real
-  GraphQL parser (`gqlparser`), contains only query operations. A text check
-  is not acceptable: comments or a fragment before `mutation` would get past
-  it. Parsed only when an expression references it.
+  request whose document, parsed with a real GraphQL parser (`gqlparser`),
+  contains only query operations, and at least one. It is false for a
+  mutation or subscription anywhere in the document and for a batched JSON
+  array. It is an evaluation error when the body is unparseable, has no
+  `query` string (a persisted query), or the document doesn't parse.
 - `request.git` describes a git smart-HTTP push, so rules can limit which
   refs a push changes, not just which repository it goes to:
   - `request.git.push` is true for a `POST` whose path ends in
-    `/git-receive-pack` (in every path interpretation), whatever its
-    `Content-Type`. The git server parses such a body as a push whatever
-    the header says, so the proxy does too.
+    `/git-receive-pack`, whatever its `Content-Type`. The git server parses
+    such a body as a push whatever the header says, so the proxy does too.
+    It is decided per path interpretation like `request.path`: a path that
+    is a push under one interpretation only fails an allow and matches a
+    deny.
   - `request.git.updates` is the push's list of ref updates, each with
     `ref`, `old`, and `new` (hex object IDs) and the derived `create` (`old`
     is all zeros) and `delete` (`new` is all zeros). It comes from the
     pkt-line command list at the start of the body, which ends at the first
-    flush packet. Capabilities after the NUL on the first line are ignored.
-    Only the command list is buffered (within the 64 KiB cap below); the
-    pack data after it streams upstream unbuffered.
+    flush packet. Capabilities after the NUL on the first line are ignored,
+    and so are the `shallow` lines a push from a shallow clone sends first.
+    Object IDs are SHA-1 or SHA-256. A signed push (`push-cert`) is a parse
+    error. Only the command list is buffered (within the 64 KiB cap below);
+    the pack data after it streams upstream unbuffered.
   - A gzip `Content-Encoding` is decoded before parsing; any other encoding,
     a malformed pkt-line, a command list without its flush packet within the
     cap, a short or non-hex object ID, or a ref name that `git
     check-ref-format` rejects (`..`, `//`, control characters, `@{`, a
-    `.lock` suffix) is a parse error.
+    `.lock` suffix), or one outside `refs/`, is a parse error.
   - On a request where `request.git.push` is false, referencing
     `request.git.updates` is an evaluation error. A push rule's condition
     therefore belongs on the rule for the receive-pack path. Elsewhere,
@@ -522,7 +544,8 @@ A new `HTTPEntry` type, decodable from a string or an object, replaces
     the only one to parse.
 - Bodies are buffered only for rules that reference `request.json`,
   `request.graphql`, or `request.git`, up to
-  64 KiB. Body too large, unparseable, or an evaluation error: an allow rule
+  64 KiB, counted before and after decoding. The upstream receives the
+  bytes the client sent. Body too large, unparseable, or an evaluation error: an allow rule
   does not match; a deny rule matches. A push that updates so many refs
   that its command list passes the cap (a large `git push --mirror`)
   doesn't match a ref-limited allow; pushing fewer refs at a time works.

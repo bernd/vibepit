@@ -17,3 +17,6 @@ Allows match case-sensitively and denies case-insensitively, for the same reason
 - Patterns are written in decoded form and have no escape, so a path containing `*`, `{`, or `}` can't be written as a literal pattern. Anything that turns an observed path into a rule must not treat such a path as a literal.
 - An allow on `/public` does not cover `/public;jsessionid=1`: the path as sent is still a reading, and an allow needs every reading. A rule set for a server that uses path parameters allows them with a pattern such as `/public*`.
 - A single trailing slash is ignored on pattern and path, because servers commonly treat the two as one page and a deny has to cover both.
+- A condition is evaluated once per reading when it reads `request.path` or `request.git`, and the rule is then a path decision even without path patterns. Whether a request is a push follows the reading too: a `POST` whose path ends in `/git-receive-pack` under one reading only fails an allow on `request.git.push` and matches a deny.
+- Methods follow the same rule as case in paths: an allow compares them exactly and a deny without regard to case.
+- A host whose rules read no path, such as one restricted by method alone, has its paths forwarded unread.

@@ -2,7 +2,7 @@
 
 The order in which the [inspection design](../../docs/superpowers/specs/2026-11-17-mitm-inspection-design.md) gets built. vibepit stays on `proxy/` until the cutover. A milestone is done when the items it names in the [acceptance checklist](./acceptance.md) are ticked.
 
-Built so far: request path rules through every request form, the tunnel server-name check, the per-dial alias and CIDR checks, leaf issuance from an inspection CA the embedder supplies, one policy that decides connections, requests, and DNS aliases, and one block type whose codes are reported in one place.
+Built so far: request rules on methods, paths, and conditions through every request form, the full condition environment (parameters, headers, JSON bodies, GraphQL, git pushes), rule IDs and origins on every decision, the tunnel server-name check, the per-dial alias and CIDR checks, leaf issuance from an inspection CA the embedder supplies, one policy that decides connections, requests, and DNS aliases, and one block type whose codes are reported in one place.
 
 ## How this work is documented
 
@@ -17,12 +17,11 @@ At the cutover, write the user docs under `docs/content/` from what is left of t
 
 ## netproxy
 
-1. **Policy and rule model.** Methods, the full `when` environment, sets as concrete patterns, rule IDs and origins. Checklist items: path normalization, `when` ambiguity, body cap, header conditions on outbound headers, `request.git`, `request.graphql.queryOnly`, deny wins.
-2. **Holds, event stream, and control API.** Kinds, targets, flow records, the snapshot-then-changes stream with `replay-end`, `/decisions`, the rules endpoint, the Go API under the HTTP handler. Every ported suite needs these. Checklist items: event stream, generic protocol, holds per kind, `tail`, target eviction, status section, parent flows, policy changes and open connections, `Close`.
-3. **DNS and `host-port`.** The DNS server, the static name table, host rewrites. Checklist items: resolver, `host-port`, dial blocks, and the suites ported from `proxy/`.
-4. **Secrets and request scanners.** Service definitions, placeholders, injection, the placeholder scanner, redaction. Checklist items: active secrets, placeholder scope, injection, public registries, placeholder templates, overlap warnings, restart without values.
-5. **Audit mode and telemetry.** Checklist items: audit exclusions, failed client handshakes, telemetry.
-6. **Edge cases from other proxies.** Every item of "Edge cases from goproxy's history" has a test, under the race detector. So does every Envoy security advisory that applies to a forward proxy built on the standard library: request smuggling, header and path normalization, `CONNECT` handling, HTTP/2 resets and floods. The checklist's "Edge cases from Envoy's advisories" sorts them into those that apply and those that don't, with the reason.
+1. **Holds, event stream, and control API.** Kinds, targets, flow records, the snapshot-then-changes stream with `replay-end`, `/decisions`, the rules endpoint, the Go API under the HTTP handler. Every ported suite needs these. Checklist items: event stream, generic protocol, holds per kind, `tail`, target eviction, status section, parent flows, policy changes and open connections, `Close`.
+2. **DNS and `host-port`.** The DNS server, the static name table, host rewrites. Checklist items: resolver, `host-port`, dial blocks, and the suites ported from `proxy/`.
+3. **Secrets and request scanners.** Service definitions, placeholders, injection, the placeholder scanner, redaction. Checklist items: active secrets, placeholder scope, injection, public registries, placeholder templates, overlap warnings, restart without values, and what the rule model left for secrets: credential paths under every path interpretation, deny wins over secret rules, and credential headers in conditions.
+4. **Audit mode and telemetry.** Checklist items: audit exclusions, failed client handshakes, telemetry.
+5. **Edge cases from other proxies.** Every item of "Edge cases from goproxy's history" has a test, under the race detector. So does every Envoy security advisory that applies to a forward proxy built on the standard library: request smuggling, header and path normalization, `CONNECT` handling, HTTP/2 resets and floods. The checklist's "Edge cases from Envoy's advisories" sorts them into those that apply and those that don't, with the reason.
 
 ## vibepit
 

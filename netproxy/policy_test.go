@@ -1,7 +1,10 @@
 package netproxy
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,13 +48,18 @@ func TestAuthorizationUsesUpstreamPath(t *testing.T) {
 		{"parameters under recursive allow", "/files/a;v=1/b", []rule{{paths: []string{"/files/**"}}}, true},
 		{"when sees path without parameters", "/admin;x", []rule{{}, {deny: true, when: `request.path == "/admin"`}}, false},
 		{"encoded semicolon is a literal", "/admin%3Bx", []rule{{}, {deny: true, paths: []string{"/admin"}}}, true},
+		{"deny sees a star as a character", "/admin/*", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},
+		{"deny sees an encoded star", "/admin/%2A", []rule{{}, {deny: true, paths: []string{"/admin/**"}}}, false},
+		{"deny sees encoded braces", "/admin/%7Bid%7D", []rule{{}, {deny: true, paths: []string{"/admin/*"}}}, false},
+		{"a star in a path is not a pattern", "/files/*", []rule{{paths: []string{"/files/a"}}}, false},
+		{"a star in a path matches as a character", "/files/*", []rule{{paths: []string{"/files/*"}}}, true},
 		{"encoded semicolon matches its pattern", "/a%3Bb", []rule{{paths: []string{"/a;b"}}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, origin := testPolicy(t, tc.rules...)
 			u, err := url.ParseRequestURI(tc.path)
 			require.NoError(t, err)
-			require.Equal(t, tc.want, p.request(origin, u).outcome == allowed)
+			require.Equal(t, tc.want, verdict(p.request(origin, get(u))).outcome == allowed)
 		})
 	}
 }
@@ -75,7 +83,7 @@ func TestConditionOverCostLimitFailsClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, origin := testPolicy(t, tc.rules...)
-			require.Equal(t, tc.want, p.request(origin, u))
+			require.Equal(t, tc.want, verdict(p.request(origin, get(u))))
 		})
 	}
 }
@@ -94,6 +102,16 @@ func TestInvalidPolicyFailsToLoad(t *testing.T) {
 		_, err := compilePolicy([]rule{{host: host}}, nil)
 		require.Error(t, err, host)
 	}
+}
+
+// verdict is a decision without the rule that made it.
+func verdict(d decision) decision {
+	d.rule = ""
+	return d
+}
+
+func get(u *url.URL) *http.Request {
+	return &http.Request{Method: http.MethodGet, URL: u, Header: http.Header{}}
 }
 
 // testPolicy puts every rule on one origin.
@@ -145,10 +163,10 @@ func TestPolicyDecisions(t *testing.T) {
 			p, origin := testPolicy(t, tc.rules...)
 			u, err := url.ParseRequestURI("/private")
 			require.NoError(t, err)
-			require.Equal(t, tc.conn, p.connection(origin), "connection")
-			require.Equal(t, tc.request, p.request(origin, u), "request")
-			require.Equal(t, tc.alias, p.alias(origin, inspected), "alias on an inspected connection")
-			require.Equal(t, tc.tunnelAlias, p.alias(origin, tunneled), "alias on a tunneled connection")
+			require.Equal(t, tc.conn, verdict(p.connection(origin)), "connection")
+			require.Equal(t, tc.request, verdict(p.request(origin, get(u))), "request")
+			require.Equal(t, tc.alias, verdict(p.alias(origin, inspected)), "alias on an inspected connection")
+			require.Equal(t, tc.tunnelAlias, verdict(p.alias(origin, tunneled)), "alias on a tunneled connection")
 		})
 	}
 }
@@ -165,7 +183,7 @@ func TestPolicyMatchesHostAndPort(t *testing.T) {
 	} {
 		a, err := parseAuthority(target, "")
 		require.NoError(t, err)
-		require.Equal(t, want, p.connection(a), target)
+		require.Equal(t, want, verdict(p.connection(a)), target)
 	}
 }
 
@@ -175,7 +193,7 @@ func TestRequestWithoutRequestRulesSkipsPathChecks(t *testing.T) {
 	p, origin := testPolicy(t, rule{})
 	u, err := url.ParseRequestURI("/a//b/../c")
 	require.NoError(t, err)
-	require.Equal(t, decision{outcome: allowed}, p.request(origin, u))
+	require.Equal(t, decision{outcome: allowed}, verdict(p.request(origin, get(u))))
 }
 
 // A missing allow can be fixed by adding a rule. A path no pattern can match
@@ -203,12 +221,12 @@ func TestUncheckablePathHasItsOwnCode(t *testing.T) {
 	} {
 		u, err := url.ParseRequestURI(path)
 		require.NoError(t, err)
-		require.Equal(t, want, p.request(origin, u), path)
+		require.Equal(t, want, verdict(p.request(origin, get(u))), path)
 	}
 	pathAllow, origin := testPolicy(t, rule{paths: []string{"/public"}})
 	u, err := url.ParseRequestURI("/other")
 	require.NoError(t, err)
-	require.Equal(t, blockedBy(requestNotAllowlisted), pathAllow.request(origin, u))
+	require.Equal(t, blockedBy(requestNotAllowlisted), verdict(pathAllow.request(origin, get(u))))
 }
 
 func TestHostPortsCannotHaveRequestRules(t *testing.T) {
@@ -232,4 +250,150 @@ func TestPolicyListsItsRules(t *testing.T) {
 		got = append(got, listed.authority.String())
 	}
 	require.Equal(t, []string{"b.test:443", "a.test:443", "b.test:443"}, got)
+}
+
+func TestMethodRules(t *testing.T) {
+	readOnly := []string{"GET", "HEAD", "OPTIONS"}
+	for _, tc := range []struct {
+		name, method string
+		rules        []rule
+		want         decision
+	}{
+		{"listed method", "GET", []rule{{methods: readOnly}}, decision{outcome: allowed}},
+		{"another listed method", "HEAD", []rule{{methods: readOnly}}, decision{outcome: allowed}},
+		{"unlisted method", "POST", []rule{{methods: readOnly}}, blockedBy(requestNotAllowlisted)},
+		{"allow compares case", "get", []rule{{methods: readOnly}}, blockedBy(requestNotAllowlisted)},
+		{"allows add up", "POST", []rule{{methods: readOnly}, {methods: []string{"POST"}}}, decision{outcome: allowed}},
+		{"method and path", "POST", []rule{{methods: readOnly, paths: []string{"/**"}}, {methods: []string{"POST"}, paths: []string{"/other"}}}, blockedBy(requestNotAllowlisted)},
+		{"method and condition", "POST", []rule{{methods: []string{"POST"}, when: `request.method == "POST"`}}, decision{outcome: allowed}},
+		{"deny on a method", "DELETE", []rule{{}, {deny: true, methods: []string{"DELETE"}}}, blockedBy(requestDenied)},
+		{"deny ignores case", "delete", []rule{{}, {deny: true, methods: []string{"DELETE"}}}, blockedBy(requestDenied)},
+		{"deny on another method", "GET", []rule{{}, {deny: true, methods: []string{"DELETE"}}}, decision{outcome: allowed}},
+		{"deny wins over a method allow", "GET", []rule{{methods: readOnly}, {deny: true, methods: []string{"GET"}, paths: []string{"/private"}}}, blockedBy(requestDenied)},
+		{"custom method", "PROPFIND", []rule{{methods: []string{"PROPFIND"}}}, decision{outcome: allowed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, origin := testPolicy(t, tc.rules...)
+			require.Equal(t, inspected, p.connection(origin).outcome)
+			r := httptest.NewRequest(tc.method, "/private", nil)
+			require.Equal(t, tc.want, verdict(p.request(origin, r)))
+		})
+	}
+	for _, methods := range [][]string{{}, {""}, {"GET", "bad method"}, {"CONNECT"}, {"connect"}, {"GE\tT"}} {
+		_, err := compilePolicy([]rule{{host: "origin.test:443", methods: methods}}, nil)
+		require.Error(t, err, "%q", methods)
+	}
+}
+
+// Only a rule whose match depends on the path makes the proxy read it. A
+// host restricted by method alone forwards paths as they came.
+func TestPathIsReadOnlyWhereARuleDependsOnIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rule rule
+		want decision
+	}{
+		{"methods", rule{methods: []string{"GET"}}, decision{outcome: allowed}},
+		{"condition on a header", rule{when: `!("x-kind" in request.headers)`}, decision{outcome: allowed}},
+		{"paths", rule{paths: []string{"/**"}}, blockedBy(requestInvalidPath)},
+		{"condition on the path", rule{when: `request.path != ""`}, blockedBy(requestInvalidPath)},
+		{"condition on a push", rule{when: `!request.git.push`}, blockedBy(requestInvalidPath)},
+		{"condition on a push's updates", rule{when: `request.method == "GET" || request.git.updates.size() == 0`}, blockedBy(requestInvalidPath)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, origin := testPolicy(t, tc.rule)
+			require.Equal(t, tc.want, verdict(p.request(origin, httptest.NewRequest("GET", "/a//b/../c", nil))))
+		})
+	}
+}
+
+// A decision names the rule that made it, by an ID that does not change
+// when the policy is compiled again with rules added around it.
+func TestDecisionNamesItsRule(t *testing.T) {
+	var ids ruleIDs
+	rules := ids.assign([]rule{
+		{host: "origin.test:443", origin: "preset:example", paths: []string{"/public/**"}},
+		{host: "origin.test:443", origin: "project", methods: []string{"POST"}, paths: []string{"/**"}},
+		{host: "origin.test:443", origin: "global", deny: true, paths: []string{"/public/secret"}},
+		{host: "tunnel.test:443", origin: "cli"},
+		{host: "denied.test:443", origin: "runtime", deny: true},
+	})
+	require.Equal(t, []string{"r1", "r2", "r3", "r4", "r5"}, []string{rules[0].id, rules[1].id, rules[2].id, rules[3].id, rules[4].id})
+
+	added := ids.assign(append([]rule{{host: "origin.test:443", origin: "runtime", deny: true, paths: []string{"/public/other"}}}, rules...))
+	require.Equal(t, "r6", added[0].id)
+	require.Equal(t, rules, added[1:])
+
+	_, err := compilePolicy(append(rules, rules[0]), nil)
+	require.ErrorContains(t, err, `rule ID "r1" is used twice`)
+
+	for _, set := range []struct {
+		rules []rule
+		// The first request deny on the origin, which blocks a tunnel to
+		// an alias of it.
+		firstDeny, firstDenyOrigin string
+	}{{rules, "r3", "global"}, {added, "r6", "runtime"}} {
+		p, err := compilePolicy(set.rules, nil)
+		require.NoError(t, err)
+		origins := make(map[string]string)
+		for _, listed := range p.rules() {
+			origins[listed.rule.id] = listed.rule.origin
+		}
+		origin, _ := parseAuthority("origin.test:443", "")
+		tunnel, _ := parseAuthority("tunnel.test:443", "")
+		denied, _ := parseAuthority("denied.test:443", "")
+		for _, tc := range []struct {
+			name         string
+			got          decision
+			rule, origin string
+		}{
+			{"path allow", p.request(origin, httptest.NewRequest("GET", "/public/a", nil)), "r1", "preset:example"},
+			{"first of two allows", p.request(origin, httptest.NewRequest("POST", "/public/a", nil)), "r1", "preset:example"},
+			{"method allow", p.request(origin, httptest.NewRequest("POST", "/other", nil)), "r2", "project"},
+			{"path deny", p.request(origin, httptest.NewRequest("POST", "/public/SECRET", nil)), "r3", "global"},
+			{"no rule", p.request(origin, httptest.NewRequest("GET", "/other", nil)), "", ""},
+			{"inspected connection", p.connection(origin), "r1", "preset:example"},
+			{"tunneled connection", p.connection(tunnel), "r4", "cli"},
+			{"request to a whole-host allow", p.request(tunnel, httptest.NewRequest("GET", "/", nil)), "r4", "cli"},
+			{"host deny", p.connection(denied), "r5", "runtime"},
+			{"request to a denied host", p.request(denied, httptest.NewRequest("GET", "/", nil)), "r5", "runtime"},
+			{"alias of a denied host", p.alias(denied, inspected), "r5", "runtime"},
+			{"tunnel to an alias with a path deny", p.alias(origin, tunneled), set.firstDeny, set.firstDenyOrigin},
+		} {
+			require.Equal(t, tc.rule, tc.got.rule, tc.name)
+			require.Equal(t, tc.origin, origins[tc.got.rule], tc.name)
+		}
+	}
+}
+
+// Deny wins whatever the origin of the rules on either side and whatever
+// their order.
+func TestDenyWinsOverEveryAllow(t *testing.T) {
+	allows := []rule{
+		{origin: "preset:example"},
+		{origin: "global", paths: []string{"/**"}},
+		{origin: "project", methods: []string{"POST"}},
+		{origin: "cli", when: `request.method == "POST"`},
+		{origin: "runtime", methods: []string{"POST"}, paths: []string{"/repos/**"}, when: `request.json.ok == true`},
+	}
+	for _, deny := range []rule{
+		{deny: true, methods: []string{"POST"}},
+		{deny: true, paths: []string{"/repos/*/hooks"}},
+		{deny: true, when: `request.json.ok == true`},
+		{deny: true, when: `request.json.missing == true`},
+		{deny: true, methods: []string{"post"}, paths: []string{"/REPOS/**"}, when: `"ok" in request.json`},
+	} {
+		for _, rules := range [][]rule{append([]rule{deny}, allows...), append(slices.Clone(allows), deny)} {
+			p, origin := testPolicy(t, slices.Clone(rules)...)
+			r := httptest.NewRequest("POST", "/repos/acme/hooks", strings.NewReader(`{"ok": true}`))
+			require.Equal(t, blockedBy(requestDenied), verdict(p.request(origin, r)))
+			// A deny on a body matches a request without one, so the request
+			// that passes carries a body the denies can read.
+			r = httptest.NewRequest("GET", "/other", strings.NewReader(`{"ok": false, "missing": false}`))
+			require.Equal(t, decision{outcome: allowed}, verdict(p.request(origin, r)))
+		}
+	}
+	p, origin := testPolicy(t, append(slices.Clone(allows), rule{deny: true, origin: "project"})...)
+	require.Equal(t, blockedBy(denied), verdict(p.connection(origin)))
+	require.Equal(t, blockedBy(denied), verdict(p.request(origin, httptest.NewRequest("GET", "/other", nil))))
 }

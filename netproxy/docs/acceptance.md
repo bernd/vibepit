@@ -73,15 +73,27 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   deny on a name, a request to an alias of it is blocked even though an
   upstream connection to that server was still pooled.
   - Partly: a replaced policy decides the next request and the next dial, aliases included (`TestReplacedPolicyReachesTheDialer`). Missing: a way to change the policy at runtime, closing open tunnels, and replacing pooled upstream connections.
-- [ ] `when` ambiguity: a repeated query parameter or header whose value a
+- [x] `when` ambiguity: a repeated query parameter or header whose value a
   condition reads, a query string that doesn't parse cleanly, and a JSON
   body with a duplicate key each make an allow not match and a deny match.
-  A presence test on a repeated name is true.
-- [ ] `when` missing values: a missing parameter, header, or JSON key is an
+  A presence test with `in` on a repeated name is true.
+  - `TestConditionEnvironment`.
+- [x] `when` missing values: a missing parameter, header, or JSON key is an
   evaluation error; header lookups ignore case and parameter lookups do
   not; `request.json.count == 1` holds for `"count": 1`.
-- [ ] `when` absorbed errors: an error in one operand of `||` or `&&` does
+  - `TestConditionEnvironment`.
+- [x] `when` absorbed errors: an error in one operand of `||` or `&&` does
   not reach the result when the other operand decides it, in either order.
+  - `TestConditionEnvironment`.
+- [x] `when` headers: a condition reads the end-to-end headers the upstream
+  receives, as the client sent them; a header the proxy or its transport
+  removes, rewrites, or sets is an evaluation error whether or not the
+  client sent it, and so is one named in the request's `Connection` header.
+  - `TestHeaderConditionsReadWhatTheUpstreamReceives`, `TestConditionEnvironment`. Missing: service credential headers, which come with secrets.
+- [x] Methods: an allow matches the methods it lists exactly and a deny
+  without regard to case; a rule with methods makes its host inspected; a
+  host restricted by method alone has its paths forwarded unread.
+  - `TestMethodRules`, `TestMethodRulesThroughTheProxy`, `TestPathIsReadOnlyWhereARuleDependsOnIt`.
 - [x] `when` limits: a condition over the length cap fails to load, and one
   over the cost limit makes an allow not match and a deny match.
   - `TestInvalidPolicyFailsToLoad`, `TestConditionOverCostLimitFailsClosed`.
@@ -146,6 +158,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   - Partly: a 403 on `CONNECT` and on the request, ordinary and inspected, each reported once with its code and authority (`TestEveryBlockIsReportedOnce`, `TestConnectToBlockedAddressIsBlocked`, `TestReconnectRechecksTheWholeAnswer`); an unreachable upstream and a bad upstream certificate are a 502 and no block (`TestEveryBlockIsReportedOnce`, `TestInspectionBoundaries`). Missing: flow records.
 - [ ] A flow record's `rule` resolves to a rule in the snapshot that carries the
   origin the embedder set.
+  - Partly: every decision and every block names its rule by an ID that survives recompiling the policy, and the policy lists each rule with its ID and origin (`TestDecisionNamesItsRule`, `TestEveryBlockIsReportedOnce`). Missing: flow records and the snapshot.
 - [ ] Every item in "Behaviour carried over from `proxy/`" (below) has a
   ported test.
 - [ ] An ordinary `http://` request produces an `http-connect` and an
@@ -172,17 +185,20 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [x] Hosts without request rules or secrets are tunneled, not inspected.
   - `TestWholeHostTLSIsEndToEnd`.
 - [ ] Deny wins over every allow, including preset and secret rules.
-  - Partly: host and request denies over every allow, for connections, requests, and aliases (`TestPolicyDecisions`, `TestRequestAuthorization`). Missing: preset and secret rules.
+  - Partly: host and request denies over every allow, for connections, requests, and aliases, whatever the origin and order of the rules; a preset's rules reach `netproxy` as rules with an origin (`TestPolicyDecisions`, `TestDenyWinsOverEveryAllow`, `TestRequestAuthorization`). Missing: secret rules.
 - [x] Path normalization blocks; case rules for allows vs denies; a single
   trailing slash is ignored on pattern and path for allows and denies, and
   `//` is still blocked.
   - `TestAuthorizationUsesUpstreamPath`.
-- [ ] Body cap and `when` error behavior for allows vs denies.
+- [x] Body cap and `when` error behavior for allows vs denies.
+  - `TestConditionEnvironment`, `TestConditionReadsNoMoreBodyThanItNeeds`, `TestBodyConditionsThroughTheProxy`.
 - [ ] Scanners run before secret injection and see the agent's original
   headers; findings never contain the matched value.
-- [ ] `request.graphql.queryOnly` is false for mutations, subscriptions, mixed
-  documents, mutations after comments or fragments, batched arrays, and
-  bodies with a duplicate `query` key.
+- [x] `request.graphql.queryOnly` is false for mutations, subscriptions, mixed
+  documents, mutations after comments or fragments, and batched arrays. A
+  body with a duplicate `query` key, without a `query`, or with a document
+  that doesn't parse is an evaluation error, so an allow on it never matches.
+  - `TestGraphQLQueryOnly`, `TestBodyConditionsThroughTheProxy`.
 - [ ] Secrets never appear in flow records, events, snapshots, API responses, or
   errors.
 - [ ] Injection only within the service's host and path binding; placeholder
@@ -206,7 +222,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [ ] Two secrets with grants that overlap on origin, header, and path produce
   a startup warning; disjoint path patterns produce none; the overlapping
   request is still blocked at runtime.
-- [ ] `request.git`: a push that creates or updates `refs/heads/*` matches the
+- [x] `request.git`: a push that creates or updates `refs/heads/*` matches the
   `github-write` push rule; a deletion, a tag, a `refs/notes/*` update, or a
   mixed push containing any of them gets a 403 with zero upstream requests.
   Parse errors (malformed pkt-line, missing flush within the cap, bad object
@@ -216,6 +232,7 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   misleading `Content-Type` is still parsed. A pack larger than the cap
   streams upstream without being buffered. Referencing `request.git.updates`
   on a non-push request is an evaluation error.
+  - `TestGitPushConditions`, `TestGitRefNames`, `TestGitPushPackIsNotBuffered`, `TestBodyConditionsThroughTheProxy`, `FuzzGitUpdates`. The push rule is tested as the expression the `github-write` preset will carry; the preset itself is vibepit's.
 - [ ] HTTP/2 and WebSocket requests through an inspected connection.
   - Partly: HTTP/2 (`TestRequestAuthorization`). Missing: WebSocket.
 - [x] `netproxy` imports no vibepit packages (its own `go.mod` enforces it).
@@ -398,12 +415,12 @@ Most of these are denial of service in Envoy. Here the client is the sandbox, an
 
 ### Paths
 
-- [ ] **Dot segments and encoded separators** (CVE-2019-9901
+- [x] **Dot segments and encoded separators** (CVE-2019-9901
   GHSA-xcx5-93pw-jw2w; CVE-2021-29492 GHSA-4987-27fx-x6cf): Envoy matched
   `/public/../admin` and `/public%2F..%2Fadmin` as written while the backend
   resolved them. A path with a `.` or `..` segment, `//`, or a NUL is blocked
   under both interpretations of `%2F` and `%5C`, never rewritten.
-  - Partly: `TestAuthorizationUsesUpstreamPath` and the path cases in `policy_test.go` cover `..`, `..%2F`, `..%5C`, `//`, and `%00`. Missing: the same cases through HTTP/2 `:path` and through a plain `http://` proxy request.
+  - `TestAuthorizationUsesUpstreamPath`, `TestUncheckablePathHasItsOwnCode`, and through every request form in `TestRequestAuthorization`.
 - [x] **Path parameters** (CVE-2026-73551 GHSA-2w8w-rfw7-8gg4; CVE-2026-73511
   GHSA-m745-gh6x-349x; CVE-2026-73553 GHSA-77x5-xqjg-hprq): servlet
   containers strip `;name=value` from every segment before they resolve the
@@ -419,11 +436,12 @@ Most of these are denial of service in Envoy. Here the client is the sandbox, an
   `#` in the path too and `ReverseProxy` sends it as `%23`, so the upstream
   sees the path the policy saw. Test that `/admin#x` reaches the upstream as
   `/admin%23x` or not at all, over HTTP/1.1 and HTTP/2.
-- [ ] **Pattern characters in a request path** (CVE-2025-46821
+- [x] **Pattern characters in a request path** (CVE-2025-46821
   GHSA-c7cm-838g-6g67): a path containing `*` matched no URI template in
   Envoy, so it skipped the rule. A `*`, `{`, or `}` in a request path, literal
   or encoded, is an ordinary character: a deny on `/admin/**` matches
   `/admin/*` and `/admin/%2A`.
+  - `TestAuthorizationUsesUpstreamPath`.
 
 ### Headers and conditions
 
@@ -436,23 +454,26 @@ Most of these are denial of service in Envoy. Here the client is the sandbox, an
   header value that is not valid UTF-8 is an evaluation error in a condition
   that reads it, so an allow does not match and a deny does. Test each byte
   in `Host`, `:authority`, and a header a condition reads.
-- [ ] **Repeated headers** (CVE-2020-25017 GHSA-2v25-cjjq-5f4w, only the first
+  - Partly: a header and a parameter that are not valid UTF-8 (`TestConditionEnvironment`). Missing: the bytes in `Host` and `:authority`, and on the wire.
+- [x] **Repeated headers** (CVE-2020-25017 GHSA-2v25-cjjq-5f4w, only the first
   value matched; CVE-2021-32777 GHSA-6g4j-5vrw-2m8h, only the last value
   sent to the authorizer; CVE-2026-26308 GHSA-ghc4-35x6-crw5, values joined
   before matching): this is the `when` ambiguity item above. Test a header
   sent twice, and once with a comma-joined value, against an allow and a
   deny.
-- [ ] **A failed check is a block** (CVE-2023-27488 GHSA-9g5w-hqr3-w2ph,
+  - `TestConditionEnvironment`, `TestHeaderConditionsReadWhatTheUpstreamReceives`.
+- [x] **A failed check is a block** (CVE-2023-27488 GHSA-9g5w-hqr3-w2ph,
   `failure_mode_allow`): Envoy let a request through when the authorizer
   could not be asked. Nothing here has such a mode: an evaluation error, a
   body over the cap, or a parse error fails an allow and matches a deny.
-  - Partly: `TestConditionOverCostLimitFailsClosed`. Missing: body cap and parse errors, which are the "Body cap and `when` error behavior" item above.
+  - `TestConditionOverCostLimitFailsClosed`, `TestConditionEnvironment`, `TestGitPushConditions`, `TestGraphQLQueryOnly`.
 - [ ] **Pattern cost** (CVE-2019-15225, memory from a long URI against a regex;
   CVE-2024-23323 GHSA-x278-4w4x-r7ch, a regex compiled per request): path
   patterns become Go regular expressions, which run in linear time, compiled
   once when the policy loads; conditions have a cost limit. Test a URI at
   the header limit against a rule with many `*`, and benchmark that a request
   compiles nothing.
+  - Partly: a constant pattern in a condition is compiled when the policy loads, so a bad one fails the load (`TestConditionsThatFailToLoad`). Missing: the long URI and the benchmark.
 
 ### Request targets and framing
 
@@ -562,24 +583,27 @@ Most of these are denial of service in Envoy. Here the client is the sandbox, an
 
 ### Bodies
 
-- [ ] **Decoded size** (CVE-2022-29225 GHSA-75hv-2jjj-89hh and CVE-2026-48044
+- [x] **Decoded size** (CVE-2022-29225 GHSA-75hv-2jjj-89hh and CVE-2026-48044
   GHSA-m3p9-47wh-88wg, a small compressed body inflating without limit;
   CVE-2024-32976 GHSA-7wp5-c2vq-4f8m, a decoder looping on trailing input):
   the body cap counts decoded bytes and is checked while decoding. Test a
   gzip-encoded push command list and a gzip-encoded JSON body that inflate
   past the cap, and one with bytes after the end of the stream: each is a
   parse error, with memory bounded by the cap.
-- [ ] **Hostile JSON** (CVE-2026-48042 GHSA-f24p-rxw2-g6pv, a stack overflow
+  - `TestConditionEnvironment`, `TestGitPushConditions`, `TestBodyConditionsThroughTheProxy`. Bytes after the stream are an error for a JSON body; a push is read only to the end of its command list.
+- [x] **Hostile JSON** (CVE-2026-48042 GHSA-f24p-rxw2-g6pv, a stack overflow
   on deep nesting; CVE-2024-34363 GHSA-g979-ph9j-5gg4, a crash on truncated
   UTF-8): test a body nested 100,000 deep and one with invalid UTF-8 in a
   key and in a value a condition reads: an evaluation error, no panic.
-- [ ] **Nothing follows a block** (CVE-2021-32781 GHSA-5vhv-gp9v-42qv;
+  - `TestConditionEnvironment`: 100,000 levels are over the body cap, and 30,000, which fit, are over the parser's nesting limit. A GraphQL document nested 10,000 deep is an error too (`TestGraphQLQueryOnly`).
+- [x] **Nothing follows a block** (CVE-2021-32781 GHSA-5vhv-gp9v-42qv;
   CVE-2021-43825 GHSA-h69p-g6xg-mhhh; CVE-2023-27492 GHSA-wpc2-2jp6-ppg2;
   CVE-2024-34364 GHSA-xcj3-h7vf-fw26): Envoy kept processing a request after
   it had answered it because a buffer overflowed, and buffered some bodies
   without a limit. Test that a request blocked for a body over the cap sends
   zero bytes upstream, that the client's remaining body is not read into
   memory, and that a body no rule reads is streamed, not buffered.
+  - `TestBodyConditionsThroughTheProxy`, `TestConditionReadsNoMoreBodyThanItNeeds`, `TestGitPushPackIsNotBuffered`.
 
 ### Resource limits
 

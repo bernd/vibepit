@@ -104,8 +104,14 @@ it.
 
 ## Left to the builder
 
-- Verify the preset expressions and evaluation-error semantics with the
-  condition engine before its syntax becomes public config (section 2).
+- Verify the remaining preset expressions with the condition engine before
+  its syntax becomes public config (section 2). The evaluation-error
+  semantics and the `github-write` push expression are pinned by tests; the
+  LFS and REST ref conditions are not written yet.
+- A method override. A server that honours `X-HTTP-Method-Override` or a
+  `_method` parameter treats a `POST` as the method it names, which a rule
+  on `methods` does not see. A rule set for such a server needs a deny on
+  the header or the parameter.
 - Exact names of new config keys for user-defined presets, the audit
   setting, and its exclusion list, the new control API endpoint, and new
   block codes.

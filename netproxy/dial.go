@@ -169,12 +169,12 @@ func (d *upstreamDialer) candidates(ctx context.Context, up upstream, conn outco
 		if d.alias == nil {
 			continue
 		}
-		switch d.alias(key, conn).code {
+		switch decided := d.alias(key, conn); decided.code {
 		case "":
 		case requestDenied:
-			return nil, &block{code: denied, authority: up.authority, reason: "alias of domain with request deny " + name + "; configure request inspection on " + host}
+			return nil, &block{code: denied, authority: up.authority, rule: decided.rule, reason: "alias of domain with request deny " + name + "; configure request inspection on " + host}
 		default:
-			return nil, &block{code: denied, authority: up.authority, reason: "alias of denied domain " + name}
+			return nil, &block{code: denied, authority: up.authority, rule: decided.rule, reason: "alias of denied domain " + name}
 		}
 	}
 	return d.checked(up, answer.Addresses)

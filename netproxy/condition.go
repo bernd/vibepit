@@ -1,0 +1,261 @@
+package netproxy
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/traits"
+	"cel.dev/cel-go/ext"
+)
+
+const (
+	// Conditions come from project config, which is untrusted until approved.
+	maxConditionLength = 4096
+	// Evaluation stops here with an error. A push with a full command list
+	// costs a condition over its updates a few thousand.
+	conditionCostLimit = 100_000
+)
+
+// Each value is a variable of its own, not a field of one request object,
+// so a request computes only what its conditions read: a body is buffered
+// and parsed when a condition reaches for it, and a value that cannot be
+// read is an error only for the conditions that read it.
+var conditionEnv = sync.OnceValues(func() (*cel.Env, error) {
+	strings := cel.MapType(cel.StringType, cel.StringType)
+	return cel.NewEnv(
+		ext.NativeTypes(reflect.TypeFor[gitUpdate](), ext.ParseStructTags(true)),
+		cel.Variable("request.method", cel.StringType),
+		cel.Variable("request.host", cel.StringType),
+		cel.Variable("request.port", cel.IntType),
+		cel.Variable("request.path", cel.StringType),
+		cel.Variable("request.params", strings),
+		cel.Variable("request.headers", strings),
+		cel.Variable("request.json", cel.DynType),
+		cel.Variable("request.graphql.queryOnly", cel.BoolType),
+		cel.Variable("request.git.push", cel.BoolType),
+		cel.Variable("request.git.updates", cel.ListType(cel.ObjectType("netproxy.gitUpdate"))),
+	)
+})
+
+type condition struct {
+	program cel.Program
+	// readsPath says the result depends on how the path is read, which
+	// makes the rule a path decision even without path patterns.
+	readsPath bool
+}
+
+func compileCondition(source string) (*condition, error) {
+	if len(source) > maxConditionLength {
+		return nil, fmt.Errorf("longer than %d bytes", maxConditionLength)
+	}
+	env, err := conditionEnv()
+	if err != nil {
+		return nil, err
+	}
+	ast, issues := env.Compile(source)
+	if err := issues.Err(); err != nil {
+		return nil, err
+	}
+	if !ast.OutputType().IsExactType(cel.BoolType) {
+		return nil, fmt.Errorf("result is %s, not bool", ast.OutputType())
+	}
+	// Optimizing compiles a constant pattern once, here, so a bad one fails
+	// the load and no request pays for compiling it.
+	program, err := env.Program(ast, cel.CostLimit(conditionCostLimit), cel.EvalOptions(cel.OptOptimize))
+	if err != nil {
+		return nil, err
+	}
+	c := &condition{program: program}
+	for _, reference := range ast.NativeRep().ReferenceMap() {
+		// Whether a request is a push depends on its path.
+		if reference.Name == "request.path" || strings.HasPrefix(reference.Name, "request.git.") {
+			c.readsPath = true
+		}
+	}
+	return c, nil
+}
+
+// conditionInput is what conditions read of one request. Each value is
+// computed at most once, however many rules and path readings ask for it.
+type conditionInput struct {
+	authority authority
+	request   *http.Request
+	params    func() any
+	headers   func() any
+	json      func() any
+	queryOnly func() any
+	updates   func() any
+}
+
+// newConditionInput leaves r.Body replaying whatever a condition reads of it.
+func newConditionInput(a authority, r *http.Request) *conditionInput {
+	in := &conditionInput{authority: a, request: r}
+	body := sync.OnceValue(func() *peekedBody {
+		b := newPeekedBody(r.Body, r.Header)
+		r.Body = b
+		return b
+	})
+	in.params = sync.OnceValue(func() any { return conditionParams(r.URL.RawQuery) })
+	in.headers = sync.OnceValue(func() any { return conditionHeaders(r.Header) })
+	in.json = sync.OnceValue(func() any { return orError(body().json()) })
+	in.queryOnly = sync.OnceValue(func() any {
+		value := in.json()
+		if err, failed := value.(*types.Err); failed {
+			return err
+		}
+		return orError(graphqlQueryOnly(value))
+	})
+	in.updates = sync.OnceValue(func() any { return orError(body().gitUpdates()) })
+	return in
+}
+
+func orError[T any](value T, err error) any {
+	if err != nil {
+		return types.WrapErr(err)
+	}
+	return value
+}
+
+var errNotAPush = errors.New("request is not a git push")
+
+// holds evaluates a condition under one reading of the path. An error that
+// reaches the result is reported as one: the caller decides what it means
+// for an allow and for a deny.
+func (c *condition) holds(in *conditionInput, path string) (bool, error) {
+	port, err := strconv.Atoi(in.authority.port)
+	if err != nil {
+		return false, err
+	}
+	// A git server takes a POST to this path for a push whatever else the
+	// request says, so nothing else decides it here.
+	push := in.request.Method == http.MethodPost && strings.HasSuffix(path, "/git-receive-pack")
+	updates := in.updates
+	if !push {
+		updates = func() any { return types.WrapErr(errNotAPush) }
+	}
+	value, _, err := c.program.Eval(map[string]any{
+		"request.method":            in.request.Method,
+		"request.host":              in.authority.host,
+		"request.port":              port,
+		"request.path":              path,
+		"request.params":            in.params,
+		"request.headers":           in.headers,
+		"request.json":              in.json,
+		"request.graphql.queryOnly": in.queryOnly,
+		"request.git.push":          push,
+		"request.git.updates":       updates,
+	})
+	if err != nil {
+		return false, err
+	}
+	return value == types.True, nil
+}
+
+// Upstreams disagree on which value they use when a name is repeated: the
+// first, the last, or all joined. They agree that the name is there, so a
+// presence test with "in" is true and only reading the value is an error.
+func conditionValues(values map[string][]string) map[string]ref.Val {
+	out := make(map[string]ref.Val, len(values))
+	for name, list := range values {
+		switch {
+		case len(list) != 1:
+			out[name] = types.NewErr("%q is repeated", name)
+		case !utf8.ValidString(list[0]):
+			out[name] = types.NewErr("%q is not valid UTF-8", name)
+		default:
+			out[name] = types.String(list[0])
+		}
+	}
+	return out
+}
+
+// A query string that does not parse cleanly has no reading every upstream
+// shares, so none of its parameters can be read.
+func conditionParams(rawQuery string) any {
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return types.NewErr("query string does not parse cleanly: %v", err)
+	}
+	return types.DefaultTypeAdapter.NativeToValue(conditionValues(values))
+}
+
+// Headers the proxy or its transport removes, rewrites, or sets on the way
+// upstream. A condition would decide on a value the upstream never sees, so
+// a reference to one is an error whether or not the client sent it.
+var unreadableHeaders = map[string]bool{
+	"connection": true, "proxy-connection": true, "keep-alive": true,
+	"proxy-authenticate": true, "proxy-authorization": true,
+	"te": true, "trailer": true, "transfer-encoding": true, "upgrade": true,
+	"forwarded": true, "x-forwarded-for": true, "x-forwarded-host": true, "x-forwarded-proto": true,
+	"host": true, "content-length": true,
+}
+
+func conditionHeaders(header http.Header) any {
+	unreadable := make(map[string]bool)
+	for _, value := range header["Connection"] {
+		for name := range strings.SplitSeq(value, ",") {
+			unreadable[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	values := make(map[string][]string, len(header))
+	for name, list := range header {
+		name = strings.ToLower(name)
+		if !unreadableHeaders[name] && !unreadable[name] {
+			values[name] = append(values[name], list...)
+		}
+	}
+	mapper := types.DefaultTypeAdapter.NativeToValue(conditionValues(values)).(traits.Mapper)
+	return &headerMap{Mapper: mapper, unreadable: unreadable}
+}
+
+// headerMap looks names up without regard to case.
+type headerMap struct {
+	traits.Mapper
+	unreadable map[string]bool // Named in this request's Connection header.
+}
+
+func (m *headerMap) name(key ref.Val) (ref.Val, *types.Err) {
+	s, ok := key.(types.String)
+	if !ok {
+		return key, nil
+	}
+	name := strings.ToLower(string(s))
+	if unreadableHeaders[name] || m.unreadable[name] {
+		return nil, types.NewErr("header %q is not sent upstream as the client sent it", name).(*types.Err)
+	}
+	return types.String(name), nil
+}
+
+func (m *headerMap) Find(key ref.Val) (ref.Val, bool) {
+	name, err := m.name(key)
+	if err != nil {
+		return err, false
+	}
+	return m.Mapper.Find(name)
+}
+
+func (m *headerMap) Get(key ref.Val) ref.Val {
+	name, err := m.name(key)
+	if err != nil {
+		return err
+	}
+	return m.Mapper.Get(name)
+}
+
+func (m *headerMap) Contains(key ref.Val) ref.Val {
+	name, err := m.name(key)
+	if err != nil {
+		return err
+	}
+	return m.Mapper.Contains(name)
+}
