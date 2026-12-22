@@ -116,6 +116,13 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   internet, cloud metadata addresses outside the link-local range included;
   `allow-cidr` opens them.
   - `TestDefaultBlockedRanges`.
+- [ ] Every answer that is a block carries its block code in a response
+  header, for a blocked `CONNECT` as well. The same header in an upstream's
+  response is removed, so an upstream cannot pass its own 403 off as the
+  proxy's.
+- [ ] Cleartext HTTP after an inspected `CONNECT` is reported with a block
+  code of its own and the client gets an answer it can read, not a closed
+  connection. Nothing is sent upstream.
 - [ ] A client that rejects the inspection CA produces a failed-handshake flow
   record. In audit mode a host on the exclusion list is tunneled and its
   pinned client works; a host that rules terminate stays inspected; the

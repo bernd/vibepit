@@ -17,11 +17,17 @@ At the cutover, write the user docs under `docs/content/` from what is left of t
 
 ## netproxy
 
-1. **Holds, event stream, and control API.** Kinds, targets, flow records, the snapshot-then-changes stream with `replay-end`, `/decisions`, the rules endpoint, the Go API under the HTTP handler. Every ported suite needs these. Checklist items: event stream, generic protocol, holds per kind, `tail`, target eviction, status section, parent flows, policy changes and open connections, `Close`.
+1. **Holds, event stream, and control API.** Kinds, targets, flow records, the snapshot-then-changes stream with `replay-end`, `/decisions`, the rules endpoint, the Go API under the HTTP handler. Every ported suite needs these. Checklist items: event stream, generic protocol, holds per kind, `tail`, target eviction, status section, parent flows, policy changes and open connections, `Close`, the block code in a response header.
 2. **DNS and `host-port`.** The DNS server, the static name table, host rewrites. Checklist items: resolver, `host-port`, dial blocks, and the suites ported from `proxy/`.
 3. **Secrets and request scanners.** Service definitions, placeholders, injection, the placeholder scanner, redaction. Checklist items: active secrets, placeholder scope, injection, public registries, placeholder templates, overlap warnings, restart without values, credential paths, deny wins over a grant, and `when` credential headers.
-4. **Audit mode and telemetry.** Checklist items: audit exclusions, failed client handshakes, telemetry.
+4. **Audit mode and telemetry.** Checklist items: audit exclusions, failed client handshakes, cleartext after an inspected `CONNECT`, telemetry.
 5. **Edge cases from other proxies.** Every item of "Edge cases from goproxy's history" has a test, under the race detector. So does every Envoy security advisory that applies to a forward proxy built on the standard library: request smuggling, header and path normalization, `CONNECT` handling, HTTP/2 resets and floods. The checklist's "Edge cases from Envoy's advisories" sorts them into those that apply and those that don't, with the reason.
+
+Later, once these are done. Each needs a design first, and [open questions](./open-questions.md) says what is known:
+
+- **Approving one request.** A hold on a blocked request that is released for that request alone and leaves no rule behind.
+- **AWS request signing.** Signing a request again in the proxy, for services where header injection cannot work.
+- **Request rules for cleartext HTTP inside `CONNECT`.** Serving such a request instead of blocking it.
 
 ## vibepit
 

@@ -69,6 +69,73 @@ Recorded because the protocol already fits it.
   goes out without the credential (placeholder stripped, so public reads keep
   working).
 
+## Later: approving one request
+
+Not built in this project; a request blocked by a request rule is an
+immediate 403. Prior art is the request review in Codex's `network-proxy`.
+
+- **Idea.** A request that no allow matches is held, and the user allows that
+  one request. The decision ends with the request and leaves no rule, which
+  avoids the problem of a decision on an `http-request` target: its target is
+  a host and port, so allowing it could only produce a whole-host rule
+  ([ADR 0008](./adr/0008-kinds-targets-flows-protocol.md)). It fits rare
+  writes, such as a push outside the refs a preset allows.
+- **What stays blocked.** A deny still wins, and an invalid path is never
+  held. An upgrade is not either, since what follows it cannot be reviewed.
+  The dial checks run after the approval.
+- **Identity.** The decision names one held flow, not a target. A retry is a
+  new request and asks again, so the approval must reach the client before
+  its own timeout.
+- **To decide then.**
+  - What the prompt shows of the request. Query values and bodies are never
+    logged, but the user has to know what they approve.
+  - Grouping. A client can send any number of requests, so a cap and an
+    option to reject the host for the session are needed.
+  - Whether the body is read before the user is asked, and up to what size.
+    Codex buffers up to 16 MiB with eight requests at a time; a push pack is
+    often larger.
+  - Whether only hosts that already have request rules take part. Holding
+    requests to any other host would mean inspecting a host no rule names
+    ([ADR 0002](./adr/0002-inspect-only-where-needed.md)).
+
+## Later: AWS request signing
+
+Not built in this project. A secret is sent as a header value, and SigV4
+never sends the secret: the client signs each request with it. An AWS secret
+key therefore cannot be a credential in today's sense. Amazon Bedrock also
+takes API keys as bearer tokens, which header injection covers.
+
+- **Idea, from Codex's `network-proxy`.** The client gets a placeholder key
+  pair and signs with it as usual. The proxy finds the placeholder access key
+  ID in the signature's credential scope, removes the signature, and signs
+  the request again with the real key.
+- **Binding.** The service definition binds host, port, region, and AWS
+  service. A placeholder in any other scope blocks the request, as a
+  placeholder outside its binding does today.
+- **Protocol fit.** A new kind of service definition. Sources, delivery,
+  placeholders, and redaction stay as they are.
+- **To decide then.**
+  - Bodies. The signature covers the body's hash. A literal hash needs the
+    body buffered, with a cap; `UNSIGNED-PAYLOAD` does not.
+  - Presigned URLs, SigV4a, and chunked streaming signatures. Codex blocks
+    all three, which is a sound start.
+  - Whether to depend on the AWS SDK's signer or to write the signing here.
+
+## Later: request rules for cleartext HTTP inside `CONNECT`
+
+Node's `fetch` sends `CONNECT` for `http://` URLs. If the host and port have a
+request rule, the connection is inspected, the proxy expects a TLS handshake,
+and the request fails. The checklist has the first step, a block the client
+and the user can see.
+
+- **Idea.** Look at the first bytes, and serve HTTP/1.1 under the same
+  policy, with the authority pinned to the `CONNECT` target as for TLS.
+- **Against it.** That only `tls.Server` reads an inspected connection is
+  what makes cleartext impossible to serve by accident
+  ([ADR 0001](./adr/0001-standard-library-not-goproxy.md)), so this needs a
+  new decision there. Such a request must never carry a credential
+  ([ADR 0009](./adr/0009-credential-injection-boundaries.md)).
+
 ## Later: replacing the config at runtime
 
 Not built in this project: nothing in vibepit would call it. Recorded with
@@ -112,6 +179,7 @@ it.
   `_method` parameter treats a `POST` as the method it names, which a rule
   on `methods` does not see. A rule set for such a server needs a deny on
   the header or the parameter.
+- The name of the response header that carries a block code.
 - Exact names of new config keys for user-defined presets, the audit
   setting, and its exclusion list, the new control API endpoint, and new
   block codes.

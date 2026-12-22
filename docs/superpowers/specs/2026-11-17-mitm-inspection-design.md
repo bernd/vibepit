@@ -40,7 +40,8 @@ in the sandbox.
 
 ## Non-goals (first version)
 
-- Request-level holds (path blocks are immediate 403s).
+- Request-level holds (path blocks are immediate 403s); see
+  `netproxy/docs/open-questions.md`.
 - GraphQL matching beyond "query only" (operation names, fields), and MCP or
   other protocol-aware matching.
 - Automatic refresh of expired secrets (manual `vibepit secret refresh`
