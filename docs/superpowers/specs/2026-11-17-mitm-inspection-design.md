@@ -312,7 +312,8 @@ own, so users can tell it from a name mismatch.
 - Blocked requests get a real `403` with an explanatory body (today a blocked
   HTTPS host only shows a failed connection).
 - HTTP/1.1 and HTTP/2 are both served. WebSocket upgrade requests are
-  evaluated like any request; frames are not inspected.
+  evaluated like any request; frames are not inspected. Any other `Upgrade`
+  is dropped from the request.
 - Upstream certificates are verified against the roots the embedder gives
   `netproxy`. For vibepit those are the proxy image's, so the image must
   carry CA roots.
@@ -1483,7 +1484,10 @@ TUI. Also where the proxy's config lives and what survives a restart:
 - The target table cap (today `MaxHosts`, 2000), since the sandbox can
   generate any number of names. `http-request` targets are `{host, port}`,
   not paths, so the table stays bounded.
-- `block-cidr`/`allow-cidr`, now checked on every dial.
+- `block-cidr`/`allow-cidr`, now checked on every dial. The default blocked
+  ranges grow to every non-public IPv4 range. Carrier NAT (`100.64.0.0/10`)
+  is one of them, so reaching Tailscale hosts now needs `allow-cidr`; the
+  upgrade notes say so.
 - The control API's mTLS credentials: Ed25519, generated per session, valid
   for 30 days; `netproxy` receives the `tls.Config` from vibepit.
 

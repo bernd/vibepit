@@ -239,6 +239,50 @@ func TestDialSourcesAndCIDRs(t *testing.T) {
 	}
 }
 
+func TestDefaultBlockedRanges(t *testing.T) {
+	blockedBy := func(t *testing.T, cfg upstreamConfig, addr string) bool {
+		t.Helper()
+		d, err := newUpstreamDialer(cfg)
+		require.NoError(t, err)
+		_, err = d.candidates(t.Context(), testUpstream(t, d, addr+":443"), inspected)
+		if err == nil {
+			return false
+		}
+		var b *block
+		require.ErrorAs(t, err, &b)
+		require.Equal(t, blockedCIDR, b.code)
+		return true
+	}
+	for _, r := range []struct {
+		first, last   string
+		before, after string // Public neighbours, where there are any.
+	}{
+		{"0.0.0.0", "0.255.255.255", "", "1.0.0.0"},
+		{"10.0.0.0", "10.255.255.255", "9.255.255.255", "11.0.0.0"},
+		{"100.64.0.0", "100.127.255.255", "100.63.255.255", "100.128.0.0"},
+		{"127.0.0.0", "127.255.255.255", "126.255.255.255", "128.0.0.0"},
+		{"169.254.0.0", "169.254.255.255", "169.253.255.255", "169.255.0.0"},
+		{"172.16.0.0", "172.31.255.255", "172.15.255.255", "172.32.0.0"},
+		{"192.0.0.0", "192.0.0.255", "191.255.255.255", "192.0.1.0"},
+		{"192.168.0.0", "192.168.255.255", "192.167.255.255", "192.169.0.0"},
+		{"198.18.0.0", "198.19.255.255", "198.17.255.255", "198.20.0.0"},
+		{"224.0.0.0", "255.255.255.255", "223.255.255.255", ""},
+	} {
+		t.Run(r.first, func(t *testing.T) {
+			for _, addr := range []string{r.first, r.last} {
+				require.True(t, blockedBy(t, upstreamConfig{}, addr), addr)
+			}
+			for _, addr := range []string{r.before, r.after} {
+				if addr != "" {
+					require.False(t, blockedBy(t, upstreamConfig{}, addr), addr)
+				}
+			}
+		})
+	}
+	tailnet := upstreamConfig{allowCIDRs: []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10")}}
+	require.False(t, blockedBy(t, tailnet, "100.64.0.1"))
+}
+
 func testUpstream(t *testing.T, d *upstreamDialer, target string) upstream {
 	t.Helper()
 	a, err := parseAuthority(target, "")

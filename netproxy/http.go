@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -209,6 +210,13 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, sch
 			// Path-only policy never parses the query. Preserve signed URLs,
 			// including opaque components ReverseProxy cleans before Rewrite.
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+			// After a 101 the bytes are relayed unread. A switch to HTTP
+			// (h2c) would let the client send requests policy never sees.
+			// Clients offer h2c unasked, so drop the offer, not the request.
+			if !strings.EqualFold(pr.Out.Header.Get("Upgrade"), "websocket") {
+				pr.Out.Header.Del("Connection")
+				pr.Out.Header.Del("Upgrade")
+			}
 		},
 	}
 	rp.ServeHTTP(w, r)

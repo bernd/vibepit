@@ -107,6 +107,15 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [x] `when` limits: a condition over the length cap fails to load, and one
   over the cost limit makes an allow not match and a deny match.
   - `TestInvalidPolicyFailsToLoad`, `TestConditionOverCostLimitFailsClosed`.
+- [x] Only a WebSocket upgrade reaches an upstream. Any other `Upgrade`, such
+  as `h2c`, is dropped and the request goes on without it: after a 101 the
+  proxy relays bytes unread, so a switch to HTTP would carry requests past
+  every request rule.
+  - `TestOnlyWebSocketUpgradesReachTheUpstream`.
+- [x] The default CIDR rules block every IPv4 range that is not the public
+  internet, cloud metadata addresses outside the link-local range included;
+  `allow-cidr` opens them.
+  - `TestDefaultBlockedRanges`.
 - [ ] A client that rejects the inspection CA produces a failed-handshake flow
   record. In audit mode a host on the exclusion list is tunneled and its
   pinned client works; a host that rules terminate stays inspected; the
@@ -360,6 +369,7 @@ goproxy's fixes over the years are the checklist for what the new code owns. Eac
   the same write as the upgrade request (bytes buffered at hijack must not be
   dropped; wrap if `ReverseProxy` loses them). WebSockets over HTTP/2
   (extended `CONNECT`, RFC 8441) are not supported in the first version.
+  - Partly: a WebSocket through an ordinary request and an inspected connection (`TestOnlyWebSocketUpgradesReachTheUpstream`). Missing: an early first frame, and a tunnel.
 - [ ] **HTTP/2** (v1.9.0 #785 MITM; v1.8.1 #742 missing `Content-Length` from an
   HTTP/2 upstream to an HTTP/1.1 client; v1.8.3 #755 upstream protocol version
   leaking into the response; v1.7.1 #651 ALPN; tests for concurrent streams,

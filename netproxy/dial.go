@@ -27,10 +27,18 @@ type upstreamDialer struct {
 	alias     func(authority, outcome) decision // nil when no policy applies
 }
 
+// Ranges that lead somewhere other than the public internet. The TEST-NET
+// ranges are left out: nothing is reached through them.
 var defaultBlocked = []netip.Prefix{
 	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("127.0.0.0/8"),
 	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("0.0.0.0/8"),     // This network.
+	netip.MustParsePrefix("100.64.0.0/10"), // Carrier NAT: Tailscale, Alibaba Cloud metadata.
+	netip.MustParsePrefix("192.0.0.0/24"),  // Protocol assignments: Oracle Cloud metadata.
+	netip.MustParsePrefix("198.18.0.0/15"), // Benchmarking, also used by local proxies.
+	netip.MustParsePrefix("224.0.0.0/4"),   // Multicast.
+	netip.MustParsePrefix("240.0.0.0/4"),   // Reserved, and limited broadcast.
 }
 
 func newUpstreamDialer(cfg upstreamConfig) (*upstreamDialer, error) {
