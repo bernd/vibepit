@@ -2,12 +2,15 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/elazarl/goproxy"
@@ -121,16 +124,8 @@ func NewHTTPProxy(policy *Policy, cidr *CIDRBlocker, log *LogBuffer, upstream st
 			return d.DialContext(ctx, "udp", upstream)
 		},
 	}
-	dialer := &net.Dialer{Resolver: resolver}
 
 	proxy := goproxy.NewProxyHttpServer()
-	proxy.Tr = &http.Transport{
-		DialContext: dialer.DialContext,
-	}
-	proxy.ConnectDial = func(network, addr string) (net.Conn, error) {
-		return dialer.Dial(network, addr)
-	}
-
 	p := &HTTPProxy{
 		policy:   policy,
 		cidr:     cidr,
@@ -141,6 +136,29 @@ func NewHTTPProxy(policy *Policy, cidr *CIDRBlocker, log *LogBuffer, upstream st
 			return lookupAliases(ctx, upstream, host)
 		},
 	}
+	proxy.Tr = &http.Transport{DialContext: p.dial}
+	proxy.ConnectDial = func(network, addr string) (net.Conn, error) {
+		return p.dial(context.Background(), network, addr)
+	}
+	// A block at the dial answers like every other block, not as a failed
+	// upstream, for CONNECT and for plain requests.
+	proxy.ConnectionErrHandler = func(w io.Writer, _ *goproxy.ProxyCtx, err error) {
+		status, msg := http.StatusBadGateway, err.Error()
+		if blocked, ok := errors.AsType[*blockedAddrError](err); ok {
+			status, msg = http.StatusForbidden, blocked.message()
+		}
+		fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", //nolint:errcheck
+			status, http.StatusText(status), len(msg), msg)
+	}
+	proxy.OnResponse().DoFunc(func(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
+		if resp != nil {
+			return resp
+		}
+		if blocked, ok := errors.AsType[*blockedAddrError](ctx.Error); ok {
+			return goproxy.NewResponse(ctx.Req, goproxy.ContentTypeText, http.StatusForbidden, blocked.message())
+		}
+		return nil
+	})
 
 	p.proxy.OnRequest().HandleConnect(goproxy.FuncHttpsHandler(
 		func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
@@ -189,7 +207,7 @@ func NewHTTPProxy(policy *Policy, cidr *CIDRBlocker, log *LogBuffer, upstream st
 				case result.code == BlockDenied:
 					msg = fmt.Sprintf("domain %q is in the denylist\n", hostname)
 				case result.code == BlockCIDR:
-					msg = fmt.Sprintf("domain %q resolves to a blocked IP\n", hostname)
+					msg = blockedIPMessage(hostname)
 				case result.code == BlockResolutionFailed:
 					msg = fmt.Sprintf("domain %q could not be resolved safely\n", hostname)
 				}
@@ -256,9 +274,58 @@ func (p *HTTPProxy) checkAliases(ctx context.Context, hostname, port string) (fi
 	return filterResult{}, false
 }
 
+// blockedAddrError ends a dial whose address is in a blocked CIDR range.
+type blockedAddrError struct {
+	host string
+	ip   net.IP
+}
+
+func (e *blockedAddrError) Error() string {
+	return fmt.Sprintf("%s: resolved IP %s is in blocked CIDR range", e.host, e.ip)
+}
+
+func (e *blockedAddrError) message() string { return blockedIPMessage(e.host) }
+
+func blockedIPMessage(host string) string {
+	return fmt.Sprintf("domain %q resolves to a blocked IP\n", host)
+}
+
+// dial connects to addr and checks the address of every connection attempt.
+// The check before it looked the name up on its own, and DNS may answer
+// differently now: a short-lived record could pass the check with a public
+// address and lead here to a private one (DNS rebinding).
+func (p *HTTPProxy) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	d := &net.Dialer{Resolver: p.resolver}
+	// The gateway behind host.vibepit is a private address by design. Its
+	// name comes from our config and resolves through the hosts file. A
+	// client that asks for that name itself was stopped by the check before.
+	if host != p.hostGateway {
+		d.Control = func(_, address string, _ syscall.RawConn) error {
+			ap, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			if ip := net.IP(ap.Addr().AsSlice()); p.cidr.IsBlocked(ip) {
+				return &blockedAddrError{host: host, ip: ip}
+			}
+			return nil
+		}
+	}
+	conn, err := d.DialContext(ctx, network, addr)
+	if blocked, ok := errors.AsType[*blockedAddrError](err); ok {
+		// The request was logged as allowed before the dial.
+		p.logEntry(host, port, filterResult{action: ActionBlock, reason: fmt.Sprintf("resolved IP %s is in blocked CIDR range", blocked.ip), code: BlockCIDR}, 0)
+	}
+	return conn, err
+}
+
 // resolveAndCheckCIDR resolves the hostname to IPs and checks whether any
-// fall within a blocked CIDR range. This prevents DNS rebinding attacks
-// where an allowed domain resolves to a private IP.
+// fall within a blocked CIDR range. It answers with a clear reason before
+// anything is dialed; dial checks again what it connects to.
 func (p *HTTPProxy) resolveAndCheckCIDR(hostname string) (bool, net.IP) {
 	// If the hostname is already an IP, check it directly.
 	if ip := net.ParseIP(hostname); ip != nil {
