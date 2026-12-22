@@ -249,6 +249,15 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
 - [ ] Injection sets the header when the agent sent none, and replaces every
   value when it sent one or several; a git clone and push through an
   inspected connection work with no credential helper in the sandbox.
+- [ ] A `TRACE` request that a grant matches is blocked with zero upstream
+  requests. An upstream that supports it echoes the request, credential
+  included.
+- [ ] The policy is asked again right before a credential is attached, after
+  every wait since the decision. A grant withdrawn meanwhile attaches nothing
+  and the request is blocked.
+- [ ] An inject entry whose header controls routing, framing, or the
+  connection (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,
+  `TE`, `Trailer`, `Upgrade`, and the proxy's own headers) is a config error.
 - [ ] A `*`, an IP address, or a trailing dot in a service's `hosts` is a
   config error, for built-in and inline services; a wildcard rule host with
   `secret` attaches the credential only on the binding's literal hosts.

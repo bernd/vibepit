@@ -43,6 +43,35 @@ also replace manual refresh for `command` sources. OpenShell-style refresh
 strategies (`oauth2-refresh-token`, `oauth2-client-credentials`) for tokens
 the user configures could follow the same path.
 
+**What a refresh has to get right** (from Codex's `network-proxy`):
+- Concurrent requests share one refresh.
+- A refresh outlives the request that started it. A client that disconnects
+  must not cancel it: the provider may already have rotated the token.
+- A refresh with an unclear outcome, such as a timeout, is not retried. The
+  refresh token may be spent, so the login is withdrawn and the user logs in
+  again.
+- A refreshed token must be for the same account as the one it replaces.
+- Some clients decode their access token to read an account ID or the expiry.
+  Their sentinel has to be a JWT with those claims, chosen per service, and a
+  signature that is worthless.
+
+## Later: credentials in files
+
+Not built in this project; placeholders reach the sandbox through the
+environment only. A tool that reads a credential from a file, such as
+`~/.netrc` or a registry entry in `~/.npmrc` without a variable, gets none.
+
+- **Idea, from Codex's `network-proxy`.** The tool sees a file in which the
+  credential is replaced by the placeholder. Injection does not change.
+- **To decide then.**
+  - Whether vibepit copies the user's file with the values replaced, as Codex
+    does with a pattern per file, or writes a new one from a template in the
+    service definition. A template never reads a secret from the user's file
+    and cannot miss one in it.
+  - Where the file goes. The home volume persists and is shared between
+    sessions, while a placeholder lasts for one session. A read-only mount
+    over the path stops the tool from writing its other settings there.
+
 ## Later: approving grants on first use
 
 Not built in this project; `vibepit trust` covers project grants for now.

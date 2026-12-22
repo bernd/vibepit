@@ -744,6 +744,13 @@ credential). A secret's *binding hosts* are the host and port of its
   scheme `https` and authority equal to the binding's host and port. Plain
   `http://` requests, cleartext inside `CONNECT`, and any other port never
   carry a credential upstream.
+- At the same point it asks the policy again if the policy was replaced since
+  the decision, so a grant withdrawn during a wait attaches nothing.
+- A `TRACE` request that a grant matches is blocked: an upstream that supports
+  the method echoes the request headers, and with them the credential.
+- An inject entry's header can't be one that controls routing, framing, or the
+  connection, such as `Host`, `Content-Length`, or `Connection`. That is a
+  config error.
 - The proxy does not read responses. An endpoint inside a binding that
   echoes request headers (a debug route, a verbose error page) hands the
   credential to the agent, so a secret is as safe as the least careful
