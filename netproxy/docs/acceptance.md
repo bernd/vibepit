@@ -74,6 +74,15 @@ The behaviour the tests must pin before vibepit switches to `netproxy`. Tick an 
   deny on a name, a request to an alias of it is blocked even though an
   upstream connection to that server was still pooled.
   - Partly: a replaced policy decides the next request and the next dial, aliases included (`TestReplacedPolicyReachesTheDialer`). Missing: a way to change the policy at runtime, closing open tunnels, and replacing pooled upstream connections.
+- [x] A deny on an IP address blocks a dial to any name that resolves to it on
+  that port, static names included. A request deny on the address blocks only
+  a tunnel.
+  - `TestDeniedAddressCoversItsNames`.
+- [x] A request is decided by the policy in force once its conditions have read
+  the body, so a deny added while the client holds the body back applies. A
+  body that does not arrive within 30 seconds cannot be read, which fails an
+  allow, and the client gets its answer without sending the rest.
+  - `TestPolicyReplacedWhileAConditionReads`, `TestConditionReadTimeout`.
 - [x] `when` ambiguity: a repeated query parameter or header whose value a
   condition reads, a query string that doesn't parse cleanly, and a JSON
   body with a duplicate key each make an allow not match and a deny match.

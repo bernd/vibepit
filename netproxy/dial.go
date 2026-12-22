@@ -20,7 +20,8 @@ type upstreamConfig struct {
 
 // The checked dialer is shared by ordinary requests, inspected requests and
 // tunnels. Its configuration is immutable after construction. alias asks the
-// policy in force at each dial, since a deny must also cover a reconnect.
+// policy in force at each dial, since a deny must also cover a reconnect. It
+// is asked about the names and the addresses a name leads to.
 type upstreamDialer struct {
 	config    upstreamConfig
 	hostPorts map[authority]bool
@@ -153,8 +154,10 @@ func (d *upstreamDialer) candidates(ctx context.Context, up upstream, conn outco
 	switch up.kind {
 	case hostPort:
 		return []netip.Addr{up.addr}, nil
-	case literalAddress, staticName:
+	case literalAddress: // Admission has decided the address itself.
 		return d.checked(up, []netip.Addr{up.addr})
+	case staticName:
+		return d.permitted(up, []netip.Addr{up.addr}, conn)
 	}
 	host := up.authority.host
 	lookup, cancel := context.WithTimeout(ctx, resolutionTimeout)
@@ -186,7 +189,31 @@ func (d *upstreamDialer) candidates(ctx context.Context, up upstream, conn outco
 			return nil, &block{code: denied, authority: up.authority, rule: decided.rule, reason: "alias of denied domain " + name}
 		}
 	}
-	return d.checked(up, answer.Addresses)
+	return d.permitted(up, answer.Addresses, conn)
+}
+
+// permitted checks the addresses a name leads to. A deny on an address
+// covers every name for it, or another name would be a way around it.
+func (d *upstreamDialer) permitted(up upstream, addresses []netip.Addr, conn outcome) ([]netip.Addr, error) {
+	checked, err := d.checked(up, addresses)
+	if err != nil || d.alias == nil {
+		return checked, err
+	}
+	for _, ip := range checked {
+		key, err := parseAuthority(net.JoinHostPort(ip.String(), up.authority.port), "")
+		if err != nil {
+			return nil, err
+		}
+		decided := d.alias(key, conn)
+		switch decided.code {
+		case "":
+		case requestDenied:
+			return nil, &block{code: denied, authority: up.authority, rule: decided.rule, reason: "resolves to address with request deny " + ip.String() + "; configure request inspection on " + up.authority.host}
+		default:
+			return nil, &block{code: denied, authority: up.authority, rule: decided.rule, reason: "resolves to denied address " + ip.String()}
+		}
+	}
+	return checked, nil
 }
 
 // Keep an owned copy of the values checked, even if a resolver caches its answers.

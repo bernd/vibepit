@@ -31,7 +31,7 @@ _Avoid_: Extra host, hosts entry
 ### Decisions
 
 **Policy**:
-The rule set that decides whether a connection is blocked, tunneled, or inspected, whether a request may go, and whether a DNS alias is denied.
+The rule set that decides whether a connection is blocked, tunneled, or inspected, whether a request may go, and whether a DNS alias or an address a name resolves to is denied.
 _Avoid_: Allowlist, filter
 
 **Deny**:

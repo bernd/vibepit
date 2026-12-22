@@ -185,8 +185,8 @@ func (p *policy) request(a authority, r *http.Request) decision {
 	return decision{outcome: allowed, rule: allow.id}
 }
 
-// alias decides a name from the DNS chain of an upstream dial. A request
-// deny on the alias blocks only a tunneled connection, where the proxy
+// alias decides a name from the DNS chain of an upstream dial, or an address
+// the chain ends at. A request deny on the alias blocks only a tunneled connection, where the proxy
 // cannot check which site the client asks for; conn says which it is.
 func (p *policy) alias(a authority, conn outcome) decision {
 	var requestDeny *compiledRule

@@ -185,10 +185,35 @@ func (p *proxy) serveInner(w http.ResponseWriter, r *http.Request, a authority) 
 	p.forward(w, r, a, "https")
 }
 
+// A condition may wait for the client to send the body it reads.
+const conditionReadTimeout = 30 * time.Second
+
+// authorize decides a request by the policy in force once the decision is
+// made. The client sets the pace of a body that a condition reads, so a
+// policy loaded before that read may have been replaced since, and a deny
+// must not miss a request that was held back.
+func (p *proxy) authorize(w http.ResponseWriter, r *http.Request, a authority) decision {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(conditionReadTimeout))
+	for {
+		pol := p.policy.Load()
+		d := pol.request(a, r)
+		if p.policy.Load() != pol {
+			continue
+		}
+		// After a block the deadline stays: the server reads the rest of
+		// the body before it answers. It sets its own for the next request.
+		if d.outcome != blocked {
+			_ = rc.SetReadDeadline(time.Time{})
+		}
+		return d
+	}
+}
+
 // forward asks policy at every request, so a request on a connection that
 // is already open is decided by the rules in force when it arrives.
 func (p *proxy) forward(w http.ResponseWriter, r *http.Request, a authority, scheme string) {
-	if d := p.policy.Load().request(a, r); d.outcome == blocked {
+	if d := p.authorize(w, r, a); d.outcome == blocked {
 		reason := "request blocked by policy"
 		switch d.code {
 		case notAllowlisted, denied:

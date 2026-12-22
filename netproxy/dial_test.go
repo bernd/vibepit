@@ -239,6 +239,56 @@ func TestDialSourcesAndCIDRs(t *testing.T) {
 	}
 }
 
+func TestDeniedAddressCoversItsNames(t *testing.T) {
+	const deniedIP, otherIP = "203.0.113.7", "203.0.113.8"
+	cfg := upstreamConfig{
+		resolver: resolveFunc(func(context.Context, string) (Resolution, error) {
+			return Resolution{Addresses: []netip.Addr{netip.MustParseAddr(otherIP), netip.MustParseAddr(deniedIP)}}, nil
+		}),
+		staticHosts: map[string]netip.Addr{"static.test": netip.MustParseAddr(deniedIP)},
+		gateway:     netip.MustParseAddr(deniedIP),
+		hostPorts:   []string{"gateway.test:443"},
+		// An allowed range lifts CIDR rules, not denies.
+		allowCIDRs: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")},
+	}
+	hostDeny := rule{host: deniedIP + ":443", deny: true}
+	pathDeny := rule{host: deniedIP + ":443", deny: true, paths: []string{"/private"}}
+	for _, tc := range []struct {
+		name, target string
+		rule         rule
+		conn         outcome
+		blocked      bool
+	}{
+		{"one of several addresses", "origin.test:443", hostDeny, inspected, true},
+		{"tunnel", "origin.test:443", hostDeny, tunneled, true},
+		{"static name", "static.test:443", hostDeny, inspected, true},
+		{"mapped spelling of the address", "origin.test:443", rule{host: "[::ffff:" + deniedIP + "]:443", deny: true}, inspected, true},
+		{"another port", "origin.test:8443", hostDeny, inspected, false},
+		{"another address", "origin.test:443", rule{host: "203.0.113.9:443", deny: true}, inspected, false},
+		{"path deny on a tunnel", "origin.test:443", pathDeny, tunneled, true},
+		{"path deny on an inspected connection", "origin.test:443", pathDeny, inspected, false},
+		{"gateway behind a host port", "gateway.test:443", hostDeny, tunneled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca, _ := testInspectionCA(t)
+			p, err := newProxy([]rule{tc.rule}, ca, nil, cfg)
+			require.NoError(t, err)
+			got, err := p.dialer.candidates(t.Context(), testUpstream(t, p.dialer, tc.target), tc.conn)
+			if !tc.blocked {
+				require.NoError(t, err)
+				require.NotEmpty(t, got)
+				return
+			}
+			var b *block
+			require.ErrorAs(t, err, &b)
+			require.Equal(t, denied, b.code)
+			require.Equal(t, p.policy.Load().rules()[0].rule.id, b.rule)
+			require.Contains(t, b.reason, deniedIP)
+			require.Empty(t, got)
+		})
+	}
+}
+
 func TestDefaultBlockedRanges(t *testing.T) {
 	blockedBy := func(t *testing.T, cfg upstreamConfig, addr string) bool {
 		t.Helper()
