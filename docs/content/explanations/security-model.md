@@ -41,11 +41,13 @@ Even if a domain resolves and passes the allowlist, the proxy blocks connections
 | `192.168.0.0/16` | Private network (RFC 1918) |
 | `127.0.0.0/8` | Localhost / loopback |
 | `169.254.0.0/16` | Link-local (APIPA) |
+| `0.0.0.0/8` | "This network"; `0.0.0.0` reaches loopback |
 | `fc00::/7` | IPv6 unique local addresses |
 | `fe80::/10` | IPv6 link-local addresses |
 | `::1/128` | IPv6 loopback |
+| `::/128` | IPv6 unspecified address, which reaches loopback |
 
-These blocks apply by default, whatever the allowlist says. An allowlisted domain therefore cannot reach internal services through DNS rebinding or other IP-level attacks. To block more ranges, add them with `block-cidr`.
+These blocks apply by default, whatever the allowlist says. The proxy checks the name before it connects, and checks the address again on every connection it opens, so a DNS answer that changes in between is caught. An allowlisted domain therefore cannot reach internal services through DNS rebinding or other IP-level attacks. To block more ranges, add them with `block-cidr`.
 
 To reach a range that is otherwise blocked, add it to `allow-cidr`. The proxy permits any IP inside an `allow-cidr` range, even if a blocked range also contains it.
 

@@ -3,6 +3,8 @@ package proxy
 import "net"
 
 var defaultBlockedCIDRs = []string{
+	"0.0.0.0/8", // Connecting to 0.0.0.0 or :: reaches loopback.
+	"::/128",
 	"10.0.0.0/8",
 	"172.16.0.0/12",
 	"192.168.0.0/16",

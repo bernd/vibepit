@@ -22,6 +22,8 @@ func TestCIDRBlocker(t *testing.T) {
 		{"not private 172.15.x", "172.15.0.1", false},
 		{"private 192.168.x", "192.168.1.1", true},
 		{"loopback", "127.0.0.1", true},
+		{"unspecified", "0.0.0.0", true},
+		{"ipv6 unspecified", "::", true},
 		{"link-local", "169.254.1.1", true},
 		{"public IP", "8.8.8.8", false},
 		{"another public", "1.1.1.1", false},
